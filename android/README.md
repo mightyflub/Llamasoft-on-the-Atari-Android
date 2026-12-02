@@ -32,7 +32,12 @@ folder into the APK; it is copied to the folder above on the first start (and ag
 
 ## Building
 
-CI (`.github/workflows/android.yml`) builds a debug APK on every push and keeps it as an artifact.
+CI (`.github/workflows/android.yml`) builds a release APK on every push and keeps it as an artifact
+("LlamasoftOnTheAtari-android"). It is signed with the repository's own key, from four Actions secrets:
+`ANDROID_KEYSTORE_BASE64` (the keystore file, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD`; the build checks them first and names any that's missing or wrong (never its value). The
+versionCode is the CI run number, so each APK installs over the one before. A local build without the secrets is
+signed with the debug key.
 
 Locally: Android Studio (or the SDK command-line tools) with SDK platform 35, NDK 27.2.12479018 and CMake 3.31.6,
 then from `android/`: `./gradlew assembleDebug` (`gradlew.bat` on Windows). The APK is in
