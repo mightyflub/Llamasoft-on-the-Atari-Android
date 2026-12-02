@@ -460,9 +460,13 @@ std::map<std::string, disk::Bytes> FilesWithSaves(const Context& c) {
     std::transform(name.begin(), name.end(), name.begin(), ::toupper);
     std::string ext = name.size() > 4 ? name.substr(name.size() - 4) : "";
     if (ext == ".LOG" || ext == ".TXT") continue;  // our log and settings, not game files
+    // Files only: the other games' save folders live here too (userdata\andes...). On Linux / Android fopen opens
+    // a folder, file_size fails (-1) and the resize threw: Android build 19's crash at a game's start.
+    if (!e.is_regular_file(ec)) continue;
     disk::Bytes d;
     if (FILE* f = std::fopen(e.path().string().c_str(), "rb")) {
-      d.resize(size_t(fs::file_size(e.path(), ec)));
+      const auto size = fs::file_size(e.path(), ec);
+      d.resize(ec ? 0 : size_t(size));
       d.resize(std::fread(d.data(), 1, d.size(), f));
       std::fclose(f);
       files[name] = std::move(d);
@@ -1660,7 +1664,14 @@ int main(int argc, char** argv) {
   // Settings (userdata\settings.txt, key=value; reread while running when it changes).
   settings::Load((c.save_dir / "settings.txt").string());
   bool gpu_turned_off = false;
-  if (last_crash.find("renderer gpu") != std::string::npos && settings::Get("gpu_renderer", 1) != 0) {
+  // Build 20 turned the GPU renderer off after build 19's crash, which was ours (a folder read as a file), not the
+  // GPU's: on once more. An uncaught exception is ours too, so it leaves the renderer alone.
+  if (settings::Get("gpu_renderer_rechecked", 0) == 0) {
+    settings::Set("gpu_renderer", 1);
+    settings::Set("gpu_renderer_rechecked", 1);
+  }
+  if (last_crash.find("renderer gpu") != std::string::npos &&
+      last_crash.find("uncaught exception") == std::string::npos && settings::Get("gpu_renderer", 1) != 0) {
     settings::Set("gpu_renderer", 0);
     gpu_turned_off = true;
   }

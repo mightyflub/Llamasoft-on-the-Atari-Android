@@ -74,6 +74,11 @@ elease\Llamatron-<ver>-windows.zip (no game
   CI uploads libmain-symbols); the next start shows it in a message box, keeps last-crash.txt, and if it was on
   the GPU renderer sets gpu_renderer 0 (GENERAL > GPU RENDERER; off = SDL's default renderer, no CRT).
   crt::WarmUp draws CRT++ and CRT+ off screen in Init, so pipeline failures happen at start.
+  Build 19/20's crash found (2026-12-02, the Thor's crash box symbolized by CI's symbolize job: android/crash-report.txt
+  = the APK's run id + the box's offsets): not the GPU - main.cpp FilesWithSaves read a folder in userdata (another
+  game's save folder, e.g. defender2000) as a file: fopen opens folders on Linux / Android, file_size -1, resize threw
+  length_error. Files only now (and disk::ReadFile). crash.cpp names an uncaught exception (std::set_terminate); such
+  a crash no longer turns the GPU renderer off; gpu_renderer_rechecked turned it back on once.
 - Not done: per-game touch layouts,
   in-app disk import. CI: .github/workflows/android.yml (APK artifact + a Linux build with the companion smoke).
 

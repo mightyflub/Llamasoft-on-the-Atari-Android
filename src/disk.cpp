@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 
 namespace disk {
@@ -15,10 +16,15 @@ uint32_t Le32(const uint8_t* p) { return uint32_t(p[3]) << 24 | p[2] << 16 | p[1
 
 Bytes ReadFile(const std::string& path) {
   Bytes d;
+  // Files only: on Linux / Android fopen opens a folder too, and its "size" made resize throw (build 19's crash).
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) return d;
   FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) return d;
   std::fseek(f, 0, SEEK_END);
-  d.resize(size_t(std::ftell(f)));
+  const long size = std::ftell(f);
+  if (size < 0) return std::fclose(f), d;
+  d.resize(size_t(size));
   std::fseek(f, 0, SEEK_SET);
   if (std::fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
   std::fclose(f);
