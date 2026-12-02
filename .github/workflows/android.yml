@@ -36,13 +36,13 @@ jobs:
         working-directory: android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          set -o pipefail
-          ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log || {
-            # (the errors as annotations too: readable without the log)
-            grep -E "error:|error G|FAILED|What went wrong|CMake Error|undefined|not found" -A3 build.log | head -60 > errors.txt
-            echo "::error title=gradle::$(tail -c 3500 errors.txt | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
-            echo "::error title=gradle tail::$(tail -c 3000 build.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
-            exit 1; }
+          if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
+            # (the errors as annotations: readable without the log)
+            grep -E "error:|FAILED|What went wrong|CMake Error|undefined reference|not found|Could not" -A2 build.log | head -40 \
+              | while IFS= read -r line; do echo "::error title=gradle::$line"; done
+            tail -n 25 build.log | while IFS= read -r line; do echo "::warning title=gradle tail::$line"; done
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: LlamasoftOnTheAtari-android-debug
