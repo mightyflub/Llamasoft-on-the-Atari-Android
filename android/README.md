@@ -29,6 +29,8 @@ settings and the log go to `.../files/userdata/` beside it.
 
 A build can carry them instead: `./gradlew assembleRelease -PgameDir=<the release's game folder>` packs that
 folder into the APK; it is copied to the folder above on the first start (and again after an update).
+CI does this: it takes the game folder from the latest Llamasoft on the Atari release zip (repository variable
+`GAME_RELEASE_REPO` picks another repository), so the APK from Actions has every game in it.
 
 ## Building
 

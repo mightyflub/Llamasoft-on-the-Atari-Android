@@ -68,6 +68,24 @@ jobs:
             echo "::error title=signing::ANDROID_KEY_PASSWORD doesn't unlock the key: $(head -c 200 kp.txt | tr '\n' ' ')"; exit 1; fi
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           echo "::notice title=signing::all four secrets present, the keystore opens, the alias is there and its password works"
+      - id: disks
+        name: Game disks (from the Llamasoft on the Atari release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISKS_REPO: ${{ vars.GAME_RELEASE_REPO || 'jedeyesniv-art/Llamasoft-on-the-Atari' }}
+        run: |
+          # The release zip carries the disk images in its game folder; the APK packs them (copied to
+          # Android/data/<app>/files/game on first start). Not in this repository.
+          url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$DISKS_REPO/releases/latest" \
+                | jq -r '.assets[] | select(.name | test("-windows\\.zip$")) | .browser_download_url' | head -1)
+          if [ -z "$url" ]; then
+            echo "::error title=disks::no -windows.zip on the latest release of $DISKS_REPO"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/disks" && cd "$RUNNER_TEMP/disks"
+          curl -fsSL -o release.zip "$url" && unzip -q release.zip -d unpacked
+          game=$(find unpacked -maxdepth 3 -type d -name game | head -1)
+          if [ -z "$game" ]; then echo "::error title=disks::no game folder in $(basename "$url")"; exit 1; fi
+          echo "GAME_DIR=$RUNNER_TEMP/disks/$game" >> "$GITHUB_ENV"
+          echo "::notice title=disks::$(basename "$url"): $(ls "$game" | tr '\n' ',' | head -c 600)"
       - id: build
         name: Build
         working-directory: android
@@ -77,7 +95,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          if ! ./gradlew --no-daemon assembleRelease > build.log 2>&1; then
+          if ! ./gradlew --no-daemon assembleRelease -PgameDir="$GAME_DIR" > build.log 2>&1; then
             # (the errors as annotations: readable without the log)
             grep -E "error:|FAILED|What went wrong|CMake Error|undefined reference|not found|Could not" -A2 build.log | head -40 \
               | while IFS= read -r line; do echo "::error title=gradle::$line"; done
@@ -93,7 +111,7 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
       - name: Which step failed
         if: failure()
-        run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, signing ${{ steps.signing.outcome }}, build ${{ steps.build.outcome }}"
+        run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, signing ${{ steps.signing.outcome }}, disks ${{ steps.disks.outcome }}, build ${{ steps.build.outcome }}"
 
   linux:
     runs-on: ubuntu-latest
