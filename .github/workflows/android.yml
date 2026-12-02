@@ -4,7 +4,7 @@ name: android
 
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -12,20 +12,25 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - id: checkout
+        uses: actions/checkout@v5
         with:
           submodules: recursive
-      - uses: actions/setup-java@v5
+      - id: java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: SDK parts
+      - id: sdk
+        uses: android-actions/setup-android@v3
+      - id: parts
+        name: SDK parts
         run: |
           set -o pipefail
           yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.31.6" "ndk;27.2.12479018" 2>&1 | tail -20 > sdk.log || {
             echo "::error title=sdkmanager::$(tail -c 3000 sdk.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; }
-      - name: Build
+      - id: build
+        name: Build
         working-directory: android
         run: |
           set -o pipefail
@@ -39,6 +44,9 @@ jobs:
         with:
           name: LlamasoftOnTheAtari-android-debug
           path: android/app/build/outputs/apk/debug/*.apk
+      - name: Which step failed
+        if: failure()
+        run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, sdk ${{ steps.sdk.outcome }}, parts ${{ steps.parts.outcome }}, build ${{ steps.build.outcome }}"
 
   linux:
     runs-on: ubuntu-latest
