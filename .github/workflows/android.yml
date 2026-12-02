@@ -24,10 +24,13 @@ jobs:
       - id: parts
         name: SDK parts
         run: |
-          set -o pipefail
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.31.6" "ndk;27.2.12479018" 2>&1 | tail -20 > sdk.log || {
-            echo "::error title=sdkmanager::$(tail -c 3000 sdk.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; }
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "::notice title=sdk::ANDROID_HOME=$ANDROID_HOME; $(ls $ANDROID_HOME/cmdline-tools 2>&1 | tr '\n' ' '); ndk: $(ls $ANDROID_HOME/ndk 2>&1 | tr '\n' ' '); cmake: $(ls $ANDROID_HOME/cmake 2>&1 | tr '\n' ' ')"
+          (yes || true) | "$SDKM" --licenses > /dev/null 2>&1 || true
+          if ! "$SDKM" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.31.6" "ndk;27.2.12479018" > sdk.log 2>&1; then
+            tail -n 15 sdk.log | while IFS= read -r line; do echo "::error title=sdkmanager::$line"; done
+            exit 1
+          fi
       - id: build
         name: Build
         working-directory: android
