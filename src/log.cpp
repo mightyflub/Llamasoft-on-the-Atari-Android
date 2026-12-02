@@ -2,6 +2,10 @@
 
 #include <mutex>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 namespace logging {
 namespace {
 FILE* g_file = nullptr;
@@ -21,7 +25,11 @@ void Write(const char* fmt, ...) {
   std::vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
   std::lock_guard<std::mutex> lock(g_mutex);
+#ifdef __ANDROID__
+  __android_log_write(ANDROID_LOG_INFO, "llamasoft", buf);  // (adb logcat -s llamasoft)
+#else
   std::fprintf(stderr, "%s\n", buf);
+#endif
   if (g_file) {
     std::fprintf(g_file, "%s\n", buf);
     std::fflush(g_file);

@@ -1,0 +1,76 @@
+// The Android build: the same native program as llamatron.exe (../../CMakeLists.txt, as libmain.so) under SDL's
+// Java activity (third_party/SDL's own Java sources, used as they are) and ours (src/main/java).
+//
+// Game data: the docs from res/docs always; disk images only when given: -PgameDir=<folder> packs that folder's
+// files (the release's game\ folder) into the APK, copied to Android/data/<app>/files/game on first start.
+// Without it the player copies their disk images there (over USB) - see android/README.md.
+plugins {
+    id 'com.android.application'
+}
+
+def repo = file('../..')
+def generatedAssets = layout.buildDirectory.dir('generated/llamasoft-assets')
+
+android {
+    namespace = 'io.github.mightyflub.llamasoftatari'
+    compileSdk = 35
+    ndkVersion = '27.2.12479018'
+
+    defaultConfig {
+        applicationId = 'io.github.mightyflub.llamasoftatari'
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = '3.0.1-android'
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-24'
+                targets 'llamatron'
+            }
+        }
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'  // handhelds and phones; x86_64 for the emulator
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('../../CMakeLists.txt')
+            version = '3.31.6'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += "${repo}/third_party/SDL/android-project/app/src/main/java"
+            assets.srcDirs += generatedAssets
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            // Signed with the debug key unless a keystore is set up (a build to try, not a store release).
+            signingConfig = signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+// assets/game: the docs (and the disk images, with -PgameDir).
+def copyGameAssets = tasks.register('copyGameAssets', Copy) {
+    into generatedAssets.map { it.dir('game') }
+    from("${repo}/res/docs") { into 'docs' }
+    if (project.hasProperty('gameDir')) {
+        from(project.property('gameDir'))
+    }
+}
+tasks.named('preBuild') { dependsOn copyGameAssets }

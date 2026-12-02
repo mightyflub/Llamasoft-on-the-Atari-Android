@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "companion.h"
 #include "cpu.h"
 #include "crash.h"
 #include "disk.h"
@@ -39,6 +40,7 @@
 #include "rumble.h"
 #include "savestate.h"
 #include "steam.h"
+#include "touch.h"
 #include "external.h"
 #include "log.h"
 #include "machine.h"
@@ -220,12 +222,30 @@ Options ParseArgs(int argc, char** argv) {
     else if (Arg(a, "cpu", &v)) o.cpu_speed = std::max(1, std::atoi(v.c_str()));
     else if (Arg(a, "refresh", &v)) o.match_refresh = v != "desktop";
     else if (a == "--headless") o.headless = true;
+    else if (Arg(a, "companion", &v)) {  // tests: a pretend second screen (companion.h)
+      int w = 0, h = 0;
+      if (std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2) companion::SetTest(w, h);
+    }
+    else if (Arg(a, "companion-shot", &v)) companion::AddTestShot(std::atoi(v.c_str()), v.substr(v.find(':') + 1));
+    else if (Arg(a, "companion-tap", &v)) {
+      float x = 0, y = 0;
+      std::sscanf(v.c_str() + v.find(':') + 1, "%f,%f", &x, &y);
+      companion::AddTestTap(std::atoi(v.c_str()), x, y);
+    }
     else LOG("unknown option %s", a.c_str());
   }
   return o;
 }
 
 fs::path ExeDir() { return games::ExeDir(); }
+
+// Every presented frame: the touch controls over it (phones), the second screen's picture (dual-screen
+// handhelds), then the present.
+void Present(SDL_Renderer* r) {
+  touch::Draw(r);
+  companion::Frame(r);
+  SDL_RenderPresent(r);
+}
 
 void SaveRenderShot(SDL_Renderer* r, const std::string& path) {
   // The whole window (with the logical presentation on, only the picture's rectangle would be read).
@@ -652,9 +672,10 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
     menu_ticks = -1;  // the panel's frames, counted from 0 (tests)
     menu_last = SDL_GetTicksNS();
   };
-  auto menu_event = [&](const SDL_Event& e) {
-    menu::Result r = menu::HandleEvent(e);
-    if (r == menu::Result::kClose) {
+  auto menu_result = [&](menu::Result r) {
+    if (r == menu::Result::kOpen) {  // the docked panel's PAUSE
+      if (menu_allowed && !menu::IsOpen()) open_menu();
+    } else if (r == menu::Result::kClose) {
       remap::SyncEvents(input::FirstPad());  // (what's held now makes no presses)
       trip::Resync();
       menu::Close();
@@ -665,6 +686,7 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       running = false, end = direct ? GameEnd::kQuitApp : GameEnd::kToLauncher;
     }
   };
+  auto menu_event = [&](const SDL_Event& e) { menu_result(menu::HandleEvent(e)); };
   // Savestates (savestate.h): F2 save / F4 load the slot picked on the panel (state_slot), or the panel's SAVE
   // STATES rows; done between frames. Not in the docs readers; Trip-A-Tron: the panel only (its F-keys are its own).
   const std::string state_id = StateId(c, program_name);
@@ -706,7 +728,8 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       return;
     }
     if (menu_allowed && ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) ||
-                         (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F1 && !tripatron))) {
+                         (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+                          ((e.key.scancode == SDL_SCANCODE_F1 && !tripatron) || e.key.scancode == SDL_SCANCODE_AC_BACK)))) {
       open_menu();
       return;
     }
@@ -754,6 +777,11 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       }
       dispatch(e);
     }
+    // A second screen: the panel docked there (this game's sections), its touches.
+    if (companion::Active())
+      menu::Dock(menu_allowed && c.game ? c.game->id : "", menu_allowed && c.game ? c.game->name : "");
+    if (menu::Result r = companion::Pump(); r != menu::Result::kNone && (menu_allowed || r != menu::Result::kOpen))
+      menu_result(r);
     if (!menu::IsOpen())
       for (const SDL_Event& re : remap::Events(input::FirstPad())) dispatch(re);  // the remapped buttons' presses
     if (menu::IsOpen()) {  // the panel's own frame: the pad held, scripted presses (tests)
@@ -1214,7 +1242,7 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       auto rshot = opt.rshots.find(frame);
       if (rshot != opt.rshots.end() && !menu::IsOpen()) SaveRenderShot(renderer, rshot->second);
       uint64_t t_present = SDL_GetTicksNS();
-      SDL_RenderPresent(renderer);
+      Present(renderer);
       uint64_t now = SDL_GetTicksNS();
       if (last_present) worst_gap = std::max(worst_gap, now - last_present);
       {
@@ -1281,7 +1309,7 @@ bool Install(Context& c, const games::Game& g, const std::map<std::string, disk:
       std::string msg = "INSTALLING " + g.name;
       SDL_RenderDebugText(c.renderer, 160 - 4 * float(msg.size()), 96,
                           (msg + std::string(size_t((frame / 25) % 4), '.')).c_str());
-      SDL_RenderPresent(c.renderer);
+      Present(c.renderer);
     }
   }
   return false;
@@ -1373,6 +1401,8 @@ launcher::Action RunLauncher(Context& c, launcher::Launcher& l) {
         continue;
       }
       input::HandleEvent(e, nullptr);  // pads connecting
+      if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK)  // Android's back: as Esc
+        e.key.scancode = SDL_SCANCODE_ESCAPE, e.key.key = SDLK_ESCAPE;
       launcher::Action a = l.HandleEvent(e);
       if (a == launcher::Action::kQuit || a == launcher::Action::kDocs || a == launcher::Action::kSettings) return a;
     }
@@ -1394,12 +1424,14 @@ launcher::Action RunLauncher(Context& c, launcher::Launcher& l) {
     uint64_t now = SDL_GetTicksNS();
     double dt = std::min(0.1, double(now - last) / 1e9);
     last = now;
+    if (companion::Active()) menu::Dock("", "");  // a second screen: every setting there
+    companion::Pump();  // (no PAUSE / QUIT on the launcher's panel)
     launcher::Action a = l.Update(input::FirstPad(), dt);
     if (a == launcher::Action::kPlay || a == launcher::Action::kDocs) return a;
     l.Render();
     auto shot = opt.lshots.find(frame);
     if (shot != opt.lshots.end()) SaveRenderShot(c.renderer, shot->second);
-    SDL_RenderPresent(c.renderer);
+    Present(c.renderer);
     if (opt.lframes && frame >= opt.lframes) return launcher::Action::kQuit;
   }
 }
@@ -1441,6 +1473,7 @@ bool RunSettings(Context& c) {
       }
       if (menu::HandleEvent(be) != menu::Result::kNone) menu::Close();
     }
+    if (companion::Pump() != menu::Result::kNone) menu::Close();  // (BACK on the second screen)
     uint64_t now = SDL_GetTicksNS();
     menu::Update(input::FirstPad(), std::min(0.1, double(now - last) / 1e9));
     last = now;
@@ -1450,7 +1483,7 @@ bool RunSettings(Context& c) {
     menu::Render(c.renderer);
     auto shot = opt.menushots.find(frame);
     if (shot != opt.menushots.end()) SaveRenderShot(c.renderer, shot->second);
-    SDL_RenderPresent(c.renderer);
+    Present(c.renderer);
   }
   SDL_SetRenderLogicalPresentation(c.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
   return quit;
@@ -1578,6 +1611,11 @@ int main(int argc, char** argv) {
   settings::Save();  // so every setting is in the file, with its default
   if (opt.aim >= 0) game::SetAnalogAim(opt.aim == 1);
 
+#ifdef SDL_PLATFORM_ANDROID
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");         // touches are the on-screen pad, not the ST mouse
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   // back = the panel / Esc, not leaving the app
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");  // the window/taskbar icon: our resource 1
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
@@ -1586,6 +1624,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   input::Init();
+#ifdef SDL_PLATFORM_ANDROID
+  touch::Init(!opt.headless);  // phones: an on-screen pad while no pad is connected
+#else
+  touch::Init(false);
+#endif
   LogDisplayModes();
 
   // Picture height in a 320-wide space: PAL pixel aspect (14.75 / 8) / 2 = 0.92 -> 200 / 0.92 = 217.
@@ -1678,6 +1721,8 @@ int main(int argc, char** argv) {
   if (!opt.wav.empty()) SaveWav(opt.wav, c.wav, kRate);
   if (!c.wav_stereo.empty()) SaveWav(opt.wav + ".stereo.wav", c.wav_stereo, kRate, 2);
   input::Shutdown();
+  touch::Shutdown();
+  companion::Shutdown();
   if (c.audio) SDL_DestroyAudioStream(c.audio);
   preview::Shutdown();
   remaster::Shutdown();

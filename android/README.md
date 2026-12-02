@@ -1,0 +1,50 @@
+# Llamasoft on the Atari for Android
+
+The same program as `llamatron.exe` (the ST / Falcon emulation, the launcher, the remasters, the settings panel),
+built as `libmain.so` under SDL3's Java activity. For Android handhelds with built-in controls (Retroid, Odin,
+Ayn...), phones (touch controls) and dual-screen handhelds such as the **Ayn Thor**.
+
+## What it does on Android
+
+- **Handhelds**: the built-in controls are an ordinary pad to SDL, so every game's pad mapping, the remaps and the
+  settings panel work as on the PC.
+- **Phones**: with no pad connected, touching the screen brings up an on-screen pad (`src/touch.cpp`) that the
+  program sees as an Xbox-style controller: a floating left stick (left half), a floating right stick (right
+  half, for the twin-stick games), A / B / X / Y bottom right, LB / LT and RB / RT at the top corners, BACK (the
+  settings panel) and START at the top middle. It goes away when a real pad connects.
+- **Dual screens (Ayn Thor)**: the game plays on the main screen and the **settings panel stays open on the second
+  screen** (owner's choice, 2026-12-02), worked by touch while the game runs: tap a heading to open / fold it, tap
+  a value to change it (sliders: tap where you want it), drag to scroll. PAUSE hands the panel to the pad (as BACK
+  does on one screen), RESUME gives it back, QUIT TO THE DISKS leaves the game. Save / load state rows work while
+  playing. In the launcher the second screen shows every setting. (`src/companion.cpp`, `src/android_display.cpp`,
+  `CompanionDisplay.java`: an Android `Presentation` on the second display; the panel is drawn on our renderer,
+  read back and copied there, at most ~30 times a second.)
+- Android's back button opens the panel in a game, and is Esc on the launcher (it no longer closes the app).
+
+## Game files
+
+The repository has no game files. The app looks for disk images where the PC version looks in `game\`:
+`Android/data/io.github.mightyflub.llamasoftatari/files/game/` on the device's storage (copy them over USB). Saves,
+settings and the log go to `.../files/userdata/` beside it.
+
+A build can carry them instead: `./gradlew assembleRelease -PgameDir=<the release's game folder>` packs that
+folder into the APK; it is copied to the folder above on the first start (and again after an update).
+
+## Building
+
+CI (`.github/workflows/android.yml`) builds a debug APK on every push and keeps it as an artifact.
+
+Locally: Android Studio (or the SDK command-line tools) with SDK platform 35, NDK 27.2.12479018 and CMake 3.31.6,
+then from `android/`: `./gradlew assembleDebug` (`gradlew.bat` on Windows). The APK is in
+`app/build/outputs/apk/debug/`. Install with `adb install -r <apk>`; `adb logcat -s llamasoft` shows the log.
+
+## Not done yet
+
+- **CRT look**: its shaders are compiled for Direct3D 12 (DXIL) only; on Android the picture is drawn without it
+  (the program falls back by itself). Next: SPIR-V builds of the four shaders for SDL's Vulkan GPU renderer.
+- **Defender 2000** is a separate program on Windows (`d2k.exe`); on Android it would have to run in-process. Not
+  offered yet (the cartridge isn't listed when `d2k` isn't there).
+- ADD TO STEAM and the fullscreen rows are hidden on Android.
+- Touch layout per game (e.g. Gridrunner's pointer under the finger) and an in-app way to pick disk images.
+- Tested so far: builds and the panel / touch code on Linux (`--companion=WxH` pretends a second screen); not yet
+  on a device.

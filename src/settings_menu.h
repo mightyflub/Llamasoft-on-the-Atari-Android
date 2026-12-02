@@ -16,7 +16,7 @@
 
 namespace menu {
 
-enum class Result { kNone, kClose, kQuit };
+enum class Result { kNone, kClose, kQuit, kOpen };  // kOpen: the docked panel's PAUSE (open it: the game waits)
 
 // Rereads every module's settings after a change.
 void SetApply(std::function<void()> apply);
@@ -41,7 +41,22 @@ struct StateRequest {
 bool TakeStateRequest(StateRequest* r);
 void SetStateStatus(const std::string& status);
 void SetStatePeek(std::function<bool(int, savestate::Info*)> peek);
-// Over whatever is drawn, at the output's resolution (the logical presentation is set aside meanwhile).
+// Over whatever is drawn, at the output's resolution (the logical presentation is set aside meanwhile). Nothing
+// while the panel is drawn on a second screen (SetExternal).
 void Render(SDL_Renderer* r);
+
+// A second screen (dual-screen handhelds such as the Ayn Thor; owner 2026-12-02: "settings panel always open"
+// there). Docked, the panel is shown there all the time and worked by touch while the game runs; Open (Back / F1)
+// still suspends the game and hands the panel the pad, as on one screen. Close leaves it docked.
+void Dock(const std::string& game_id, const std::string& title);
+void Undock();
+bool Docked();
+// The panel is drawn on another screen (companion.cpp): Render draws nothing over the game.
+void SetExternal(bool on);
+// The panel (open or docked) at the current render target's size.
+void Draw(SDL_Renderer* r);
+// A touch on the last Draw, in its pixels: phase 0 down, 1 move, 2 up. A tap acts on the row (or button) under
+// it; a drag scrolls.
+Result Touch(float x, float y, int phase);
 
 }  // namespace menu

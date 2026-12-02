@@ -112,10 +112,20 @@ struct In {
   }
 };
 
+// Wide names on Windows (a user name with accents in the path), UTF-8 elsewhere.
+FILE* OpenFile(const fs::path& path, bool write) {
+#ifdef _WIN32
+  FILE* f = nullptr;
+  return _wfopen_s(&f, path.wstring().c_str(), write ? L"wb" : L"rb") == 0 ? f : nullptr;
+#else
+  return std::fopen(path.c_str(), write ? "wb" : "rb");
+#endif
+}
+
 std::vector<uint8_t> ReadFile(const fs::path& path) {
   std::vector<uint8_t> v;
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.wstring().c_str(), L"rb") != 0 || !f) return v;
+  if (!(f = OpenFile(path, false))) return v;
   std::fseek(f, 0, SEEK_END);
   long n = std::ftell(f);
   std::fseek(f, 0, SEEK_SET);
@@ -193,7 +203,7 @@ bool Save(const fs::path& path, st::Machine& m, const std::string& game, const s
   fs::path tmp = path;
   tmp += ".new";
   FILE* f = nullptr;
-  if (_wfopen_s(&f, tmp.wstring().c_str(), L"wb") != 0 || !f) return *error = "can't write it", false;
+  if (!(f = OpenFile(tmp, true))) return *error = "can't write it", false;
   const bool written = std::fwrite(file.b.data(), 1, file.b.size(), f) == file.b.size();
   std::fclose(f);
   if (!written) return fs::remove(tmp, ec), *error = "can't write it", false;

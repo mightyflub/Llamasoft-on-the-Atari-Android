@@ -279,7 +279,25 @@ struct Row {
 std::function<void()> g_apply;
 SDL_Window* g_window = nullptr;
 bool g_open = false;
+bool g_docked = false;    // shown on a second screen without suspending the game
+bool g_external = false;  // drawn on a second screen: nothing over the game
 std::string g_game, g_title;
+// What the last Draw put where (touch): the rows shown, the value column, the buttons.
+struct Hit {
+  int row;
+  float y0, y1;
+};
+struct Button {
+  SDL_FRect rect;
+  Result result;
+};
+std::vector<Hit> g_hits;
+std::vector<Button> g_buttons;
+float g_hit_vx = 0, g_hit_bar = 0, g_hit_glyph = 8, g_hit_row = 12;
+int g_visible = 1;
+bool g_touching = false, g_dragging = false;
+float g_touch_y0 = 0;
+int g_touch_top0 = 0;
 std::vector<int> g_sections;  // shown, in order
 std::vector<Row> g_rows;
 int g_sel = 0;  // row
@@ -322,7 +340,11 @@ void Peek(int slot) {
 }
 std::string When(std::time_t t) {
   std::tm tm{};
+#ifdef _WIN32
   localtime_s(&tm, &t);
+#else
+  localtime_r(&t, &tm);
+#endif
   char buf[32];
   std::strftime(buf, sizeof(buf), "%d %b %H:%M", &tm);
   std::string s = buf;
@@ -341,6 +363,16 @@ bool Thumb(SDL_Renderer* r) {
   return g_thumb != nullptr;
 }
 
+// Rows that mean something on this platform (Android: no Steam shortcut, always fullscreen).
+bool Here(const Item& it) {
+#ifdef SDL_PLATFORM_ANDROID
+  if (it.kind == Kind::kSteam || it.kind == Kind::kFullscreen || std::string(it.key) == "fullscreen_exclusive")
+    return false;
+#endif
+  (void)it;
+  return true;
+}
+
 void Rebuild() {
   Row was = g_sel >= 0 && g_sel < int(g_rows.size()) ? g_rows[size_t(g_sel)] : Row{};
   g_rows.clear();
@@ -353,7 +385,7 @@ void Rebuild() {
       continue;
     }
     for (size_t i = 0; i < Items().size(); ++i)
-      if (std::string(kSections[s].id) == Items()[i].section) g_rows.push_back({-1, int(i)});
+      if (std::string(kSections[s].id) == Items()[i].section && Here(Items()[i])) g_rows.push_back({-1, int(i)});
   }
   g_sel = std::min(g_sel, int(g_rows.size()) - 1);
   for (size_t i = 0; i < g_rows.size(); ++i)
@@ -542,12 +574,7 @@ void JumpSection(int dir) {
   if (dir < 0) g_sel = -1, g_top = 0, Move(1);  // above the first: the top of the list
 }
 
-}  // namespace
-
-void SetApply(std::function<void()> apply) { g_apply = std::move(apply); }
-void SetWindow(SDL_Window* window) { g_window = window; }
-
-void Open(const std::string& game_id, const std::string& title) {
+void Setup(const std::string& game_id, const std::string& title) {
   g_game = game_id, g_title = title;
   g_sections.clear();
   if (game_id.empty()) {  // the Settings disk: everything but the controls (those are per game, set in a game)
@@ -576,6 +603,14 @@ void Open(const std::string& game_id, const std::string& title) {
   g_held_x = g_held_y = 0;
   g_listen = -1;
   g_state_status.clear(), g_peeked_slot = -1;
+}
+
+}  // namespace
+
+void Open(const std::string& game_id, const std::string& title) {
+  if (!(g_docked && game_id == g_game)) Setup(game_id, title);  // (docked: as it is, the selection kept)
+  g_held_x = g_held_y = 0;
+  g_listen = -1;
   g_open = true;
   LOG("settings opened (%s)", game_id.empty() ? "all" : game_id.c_str());
 }
@@ -587,6 +622,18 @@ void Close() {
 }
 
 bool IsOpen() { return g_open; }
+void SetApply(std::function<void()> apply) { g_apply = std::move(apply); }
+void SetWindow(SDL_Window* window) { g_window = window; }
+
+void Dock(const std::string& game_id, const std::string& title) {
+  if (g_docked && game_id == g_game && title == g_title) return;
+  Setup(game_id, title);
+  g_docked = true;
+  LOG("settings docked (%s)", game_id.empty() ? "all" : game_id.c_str());
+}
+void Undock() { g_docked = false; }
+bool Docked() { return g_docked; }
+void SetExternal(bool on) { g_external = on; }
 
 Result HandleEvent(const SDL_Event& e) {
   if (!g_open) return Result::kNone;
@@ -631,7 +678,7 @@ Result HandleEvent(const SDL_Event& e) {
       case SDL_SCANCODE_RETURN: case SDL_SCANCODE_SPACE: if (!e.key.repeat) Press(); break;
       case SDL_SCANCODE_DELETE: case SDL_SCANCODE_BACKSPACE: if (!e.key.repeat) Default(); break;
       case SDL_SCANCODE_X: if (!e.key.repeat) return Result::kQuit; break;
-      case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_F1: if (!e.key.repeat) return Result::kClose; break;
+      case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_F1: case SDL_SCANCODE_AC_BACK: if (!e.key.repeat) return Result::kClose; break;
       default: break;
     }
   } else if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) {
@@ -666,19 +713,24 @@ void Update(SDL_Gamepad* pad, double dt) {
 }
 
 void Render(SDL_Renderer* r) {
-  if (!g_open || !r) return;
+  if (!g_open || g_external) return;
+  Draw(r);
+}
+
+void Draw(SDL_Renderer* r) {
+  if (!(g_open || g_docked) || !r) return;
   int lw = 0, lh = 0;
   SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
   SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode);
   SDL_SetRenderLogicalPresentation(r, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
   int iw = 0, ih = 0;
-  SDL_GetRenderOutputSize(r, &iw, &ih);
+  SDL_GetCurrentRenderOutputSize(r, &iw, &ih);
   const float w = float(iw), h = float(ih);
   constexpr int kCols = 42, kLabelCols = 24, kBarCols = 10;
   float s = std::max(1.0f, std::floor(h / 300));
   while (s > 1 && (kCols + 4) * 8 * s > w) s -= 1;
   const float glyph = 8 * s, row_h = 12 * s, pad = 2 * glyph;
-  const float pw = std::min(w, kCols * glyph + 2 * pad);
+  const float pw = g_docked && g_external ? w : std::min(w, kCols * glyph + 2 * pad);  // (a screen of its own: all of it)
   SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
   SDL_SetRenderDrawColor(r, 0, 0, 0, 236);
   SDL_FRect panel{0, 0, pw, h};
@@ -703,7 +755,8 @@ void Render(SDL_Renderer* r) {
   std::string help;
   const Row* sel_row = SelectedRow();
   if (sel_row && sel_row->section >= 0) {
-    help = SectionOpen(sel_row->section) ? "{A} or left: fold this section away." : "{A} or right: open this section.";
+    help = g_docked && !g_open ? (SectionOpen(sel_row->section) ? "Tap: fold this section away." : "Tap: open this section.")
+           : SectionOpen(sel_row->section) ? "{A} or left: fold this section away." : "{A} or right: open this section.";
   } else if (sel_row && sel_row->control >= 0) {
     help = g_listen >= 0 ? "Press the button for this (one already on the row comes off). {START} / {BACK}: cancel."
                          : std::string(remap::Functions()[size_t(sel_row->control)].help) +
@@ -729,17 +782,37 @@ void Render(SDL_Renderer* r) {
   const char* keys1 = "UP/DOWN PICK   LEFT/RIGHT CHANGE   {A} TOGGLE";
   const char* keys2 = g_game.empty() ? "{Y} DEFAULT   {LB}/{RB} SECTION   {B} BACK" : "{Y} DEFAULT   {LB}/{RB} SECTION";
   const char* keys3 = g_game.empty() ? nullptr : "{B}/{BACK} RESUME   {X} QUIT TO THE DISKS";
-  float foot_h = (float(foot.size()) + (keys3 ? 4.5f : 3.5f)) * row_h;
+  // Docked on a second screen: touch buttons instead of the pad's keys while the game runs (PAUSE hands the panel
+  // the pad); open, the keys and RESUME / QUIT.
+  struct Btn {
+    const char* label;
+    Result result;
+  };
+  std::vector<Btn> btns;
+  if (g_docked && !g_game.empty()) {
+    btns.push_back(g_open ? Btn{"RESUME", Result::kClose} : Btn{"PAUSE", Result::kOpen});
+    btns.push_back({"QUIT TO THE DISKS", Result::kQuit});
+  } else if (g_docked && g_open) {
+    btns.push_back({"BACK", Result::kClose});
+  }
+  const bool show_keys = !g_docked || g_open;
+  if (!show_keys) keys3 = nullptr;
+  const float btn_h = btns.empty() ? 0 : 2.5f * row_h;
+  float foot_h = (float(foot.size()) + (show_keys ? (keys3 ? 4.5f : 3.5f) : 1.0f)) * row_h + btn_h;
   float list_bottom = h - pad - foot_h;
   int visible = std::max(1, int((list_bottom - y) / row_h));
   if (g_sel < g_top + 1) g_top = std::max(0, g_sel - 1);  // keep the heading above the first row in view
   if (g_sel >= g_top + visible - 1) g_top = std::max(g_top, g_sel - visible + 2);  // a row of what's next
   g_top = std::clamp(g_top, 0, std::max(0, int(g_rows.size()) - visible));
 
+  g_hits.clear(), g_buttons.clear();
+  g_hit_vx = pad + kLabelCols * glyph, g_hit_bar = kBarCols * glyph, g_hit_glyph = glyph, g_hit_row = row_h;
+  g_visible = visible;
   for (int i = g_top; i < int(g_rows.size()) && i < g_top + visible; ++i) {
     const Row& row = g_rows[size_t(i)];
     float ry = y + float(i - g_top) * row_h;
     bool sel = i == g_sel;
+    g_hits.push_back({i, ry - 2 * s, ry - 2 * s + row_h});
     if (sel) {
       SDL_FRect bar{pad / 2, ry - 2 * s, pw - pad, row_h};
       SDL_SetRenderDrawColor(r, 255, 200, 90, 50);
@@ -862,10 +935,78 @@ void Render(SDL_Renderer* r) {
   float fy = h - pad - foot_h + row_h;
   for (const std::string& l : foot) text(l, pad, fy, kLabel), fy += row_h;
   fy += row_h / 2;
-  text(keys1, pad, fy, kDim), fy += row_h;
-  text(keys2, pad, fy, kDim), fy += row_h;
-  if (keys3) text(keys3, pad, fy, kAccent);
+  if (show_keys) {
+    text(keys1, pad, fy, kDim), fy += row_h;
+    text(keys2, pad, fy, kDim), fy += row_h;
+    if (keys3) text(keys3, pad, fy, kAccent), fy += row_h;
+  }
+  if (!btns.empty()) {  // side by side across the panel
+    const float gap = glyph, bw = (pw - 2 * pad - gap * float(btns.size() - 1)) / float(btns.size());
+    float bx = pad;
+    const float by = h - pad - btn_h + row_h * 0.5f, bh = btn_h - row_h * 0.5f;
+    for (const Btn& b : btns) {
+      SDL_FRect rect{bx, by, bw, bh};
+      SDL_SetRenderDrawColor(r, 60, 50, 30, 255);
+      SDL_RenderFillRect(r, &rect);
+      SDL_SetRenderDrawColor(r, 255, 200, 90, 255);
+      SDL_RenderRect(r, &rect);
+      const float tw = float(std::string(b.label).size()) * glyph;
+      text(b.label, bx + (bw - tw) / 2, by + (bh - glyph) / 2, kWhite);
+      g_buttons.push_back({rect, b.result});
+      bx += bw + gap;
+    }
+  }
   SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
+}
+
+Result Touch(float x, float y, int phase) {
+  if (!(g_open || g_docked)) return Result::kNone;
+  if (phase == 0) {
+    g_touching = true, g_dragging = false;
+    g_touch_y0 = y, g_touch_top0 = g_top;
+    return Result::kNone;
+  }
+  if (!g_touching) return Result::kNone;
+  if (phase == 1) {  // a drag scrolls the list (the selection kept in view, as Draw wants it)
+    const float dy = y - g_touch_y0;
+    if (!g_dragging && std::fabs(dy) > g_hit_row * 0.6f) g_dragging = true;
+    if (g_dragging) {
+      const int rows = int(g_rows.size());
+      g_top = std::clamp(g_touch_top0 - int(std::lround(dy / g_hit_row)), 0, std::max(0, rows - g_visible));
+      g_sel = std::clamp(g_sel, std::min(g_top + 1, rows - 1), std::max(0, std::min(g_top + g_visible - 2, rows - 1)));
+    }
+    return Result::kNone;
+  }
+  g_touching = false;
+  if (g_dragging) return Result::kNone;
+  for (const Button& b : g_buttons)
+    if (x >= b.rect.x && x < b.rect.x + b.rect.w && y >= b.rect.y && y < b.rect.y + b.rect.h) return b.result;
+  for (const Hit& hit : g_hits) {
+    if (y < hit.y0 || y >= hit.y1) continue;
+    if (g_listen >= 0) StopListening(input::FirstPad());
+    g_sel = hit.row;
+    const Row& row = g_rows[size_t(hit.row)];
+    if (row.section >= 0 || row.control >= 0 || row.reset_controls) {  // fold / listen / reset: as A
+      Press();
+      return Result::kNone;
+    }
+    if (x < g_hit_vx) return Result::kNone;  // the label: picked, nothing changed
+    const Item& it = Items()[size_t(row.item)];
+    switch (it.kind) {
+      case Kind::kSlider:
+        if (x < g_hit_vx + g_hit_bar) SetValue(it, it.lo + (it.hi - it.lo) * double((x - g_hit_vx) / g_hit_bar));
+        else Change(1);
+        break;
+      case Kind::kChoice:
+        if (x < g_hit_vx + 2 * g_hit_glyph) Change(-1);
+        else Press();  // (round past the last)
+        break;
+      case Kind::kInfo: break;
+      default: Press(); break;
+    }
+    return Result::kNone;
+  }
+  return Result::kNone;
 }
 
 bool TakeStateRequest(StateRequest* r) {

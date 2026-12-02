@@ -405,6 +405,12 @@ void SetStock(bool on) { g_stock = on; }
 bool Stock() { return g_stock; }
 
 fs::path ExeDir() {
+#ifdef SDL_PLATFORM_ANDROID
+  // Android: the app's own folder on the shared storage (Android/data/<app>/files, reachable over USB): game\ and
+  // userdata\ go there as they would next to the exe. The internal one if there's no shared storage.
+  if (const char* ext = SDL_GetAndroidExternalStoragePath()) return fs::path(ext);
+  if (const char* in = SDL_GetAndroidInternalStoragePath()) return fs::path(in);
+#endif
   const char* base = SDL_GetBasePath();
   return base ? fs::path(base) : fs::current_path();
 }

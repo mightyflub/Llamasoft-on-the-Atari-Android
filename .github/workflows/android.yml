@@ -1,0 +1,50 @@
+# The Android APK (android/: Gradle + the CMake build as libmain.so), and a Linux build of the same program as a
+# portability check. The APK is kept as a build artifact (no game data in it: see android/README.md).
+name: android
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: SDK parts
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.31.6" "ndk;27.2.12479018"
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LlamasoftOnTheAtari-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build clang
+          cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+          cmake --build build --target llamatron
+      - name: Second screen smoke test
+        run: |
+          mkdir -p ud
+          SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy ./build/llamatron --window --userdata=ud --lframes=40 \
+            --companion=1240x1080 --companion-shot=5:c1.bmp --companion-tap=10:200,150 --companion-shot=20:c2.bmp
+          grep "companion: picture c2.bmp" ud/llamatron.log

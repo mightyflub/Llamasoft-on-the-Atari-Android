@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(Llamatron VERSION 3.0.1 LANGUAGES C CXX RC)
+project(Llamatron VERSION 3.0.1 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,13 +36,29 @@ endforeach()
 file(COPY ${MUSASHI_SRC}/softfloat DESTINATION ${MUSASHI_GEN})
 configure_file(${CMAKE_SOURCE_DIR}/src/musashi/m68kconf.h ${MUSASHI_GEN}/m68kconf.h COPYONLY)
 
-add_executable(m68kmake ${MUSASHI_GEN}/m68kmake.c)
-target_compile_definitions(m68kmake PRIVATE _CRT_SECURE_NO_WARNINGS)
-add_custom_command(
-  OUTPUT ${MUSASHI_GEN}/m68kops.c ${MUSASHI_GEN}/m68kops.h
-  COMMAND m68kmake ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
-  DEPENDS m68kmake ${MUSASHI_GEN}/m68k_in.c
-  WORKING_DIRECTORY ${MUSASHI_GEN})
+if(CMAKE_CROSSCOMPILING)
+  # Cross builds (Android): m68kmake has to run on the build machine, so the opcode tables are made now, by the
+  # build machine's own C compiler.
+  find_program(HOST_CC NAMES cc gcc clang REQUIRED)
+  execute_process(COMMAND ${HOST_CC} -O1 -o ${MUSASHI_GEN}/m68kmake_host ${MUSASHI_GEN}/m68kmake.c
+                  RESULT_VARIABLE host_cc_result)
+  if(NOT host_cc_result EQUAL 0)
+    message(FATAL_ERROR "couldn't build m68kmake with the host compiler ${HOST_CC}")
+  endif()
+  execute_process(COMMAND ${MUSASHI_GEN}/m68kmake_host ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
+                  WORKING_DIRECTORY ${MUSASHI_GEN} RESULT_VARIABLE m68kmake_result)
+  if(NOT m68kmake_result EQUAL 0)
+    message(FATAL_ERROR "m68kmake failed")
+  endif()
+else()
+  add_executable(m68kmake ${MUSASHI_GEN}/m68kmake.c)
+  target_compile_definitions(m68kmake PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_custom_command(
+    OUTPUT ${MUSASHI_GEN}/m68kops.c ${MUSASHI_GEN}/m68kops.h
+    COMMAND m68kmake ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
+    DEPENDS m68kmake ${MUSASHI_GEN}/m68k_in.c
+    WORKING_DIRECTORY ${MUSASHI_GEN})
+endif()
 
 add_library(musashi STATIC
   ${MUSASHI_GEN}/m68kcpu.c ${MUSASHI_GEN}/m68kdasm.c ${MUSASHI_GEN}/m68kops.c
@@ -50,9 +69,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(musashi PRIVATE -w)
 endif()
 
-configure_file(res/llamatron.rc.in ${CMAKE_BINARY_DIR}/llamatron.rc @ONLY)
-add_executable(llamatron WIN32
-  ${CMAKE_BINARY_DIR}/llamatron.rc
+set(LLAMATRON_SOURCES
   src/main.cpp
   src/machine.cpp
   src/cpu_musashi.cpp
@@ -81,13 +98,30 @@ add_executable(llamatron WIN32
   src/savestate.cpp
   src/settings.cpp
   src/settings_menu.cpp
-  src/steam.cpp
-  src/external.cpp
   src/preview.cpp
   src/rumble.cpp
   src/glyphs.cpp
   src/log.cpp
-  src/crash.cpp)
+  src/crash.cpp
+  src/touch.cpp
+  src/companion.cpp)
+# Windows only: ADD TO STEAM and starting d2k.exe as its own process. Elsewhere stand-ins (platform_stubs.cpp).
+if(WIN32)
+  list(APPEND LLAMATRON_SOURCES src/steam.cpp src/external.cpp)
+else()
+  list(APPEND LLAMATRON_SOURCES src/platform_stubs.cpp)
+endif()
+if(ANDROID)
+  # Android: SDL's Java activity loads libmain.so and calls SDL_main (android/, Gradle builds this through CMake).
+  add_library(llamatron SHARED ${LLAMATRON_SOURCES} src/android_display.cpp)
+  set_target_properties(llamatron PROPERTIES OUTPUT_NAME main)
+  target_link_libraries(llamatron PRIVATE android log)
+elseif(WIN32)
+  configure_file(res/llamatron.rc.in ${CMAKE_BINARY_DIR}/llamatron.rc @ONLY)
+  add_executable(llamatron WIN32 ${CMAKE_BINARY_DIR}/llamatron.rc ${LLAMATRON_SOURCES})
+else()
+  add_executable(llamatron ${LLAMATRON_SOURCES})
+endif()
 target_link_libraries(llamatron PRIVATE SDL3::SDL3-static musashi)
 # miniaudio 0.11.21 (public domain / MIT-0), as in our Neon port: loopback capture of the PC's sound.
 target_include_directories(llamatron PRIVATE ${CMAKE_SOURCE_DIR}/third_party/miniaudio)
@@ -97,6 +131,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(llamatron PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+# Defender 2000 is built for Windows only so far (on Android it would have to run in-process: a later step).
+if(WIN32 OR LLAMATRON_D2K)
 # Defender 2000 (Atari Jaguar; moved here from the Tempest collection 2026-11-22): d2k.exe, its own program on the
 # Virtual Jaguar core (GPL-3, vendored in third_party/virtualjaguar with our patches - so d2k.exe is GPL-3; the ST
 # launcher starts it as a separate process). Notes: D2K.md.
@@ -148,4 +184,5 @@ endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art/pack.txt")
   add_custom_command(TARGET d2k POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art" $<TARGET_FILE_DIR:d2k>/d2k_art)
+endif()
 endif()
