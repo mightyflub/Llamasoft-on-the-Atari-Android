@@ -321,7 +321,7 @@ Game Defender2000(const fs::path& cart) {
             "Not an ST game: Llamasoft's Jaguar remake of Defender,",
             "in three games - Classic, Plus and Defender 2000 -",
             "with our own renderer: smooth motion, wide screen,",
-            "high-res art. It runs as its own program (d2k.exe).",
+            "high-res art, on its own Jaguar emulator.",
             "",
             "{A}                    fire",
             "{RT}                   thrust      {LB} / {LT}  reverse",
@@ -448,7 +448,12 @@ std::vector<Game> Discover(const std::string& disk) {
   for (const fs::path& root : SearchRoots()) Walk(root, &files);
 
   std::error_code d2k_ec;
+#ifdef LLAMATRON_D2K_INPROCESS
+  const bool d2k_exe = true;  // (built in: Android)
+  (void)d2k_ec;
+#else
   const bool d2k_exe = fs::exists(ExeDir() / "d2k.exe", d2k_ec);
+#endif
   bool have_d2k = false;
   for (const fs::path& f : files) {
     std::error_code ec;

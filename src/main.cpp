@@ -42,6 +42,9 @@
 #include "steam.h"
 #include "touch.h"
 #include "external.h"
+#ifdef LLAMATRON_D2K_INPROCESS
+#include "d2k/inprocess.h"
+#endif
 #include "log.h"
 #include "machine.h"
 
@@ -57,6 +60,9 @@ struct Options {
   bool fullscreen = true;  // --window / --fullscreen
   int window_w = 0, window_h = 0;
   bool steam_add = false;
+  std::string start;          // --start=<game id> (tests)
+  bool start_twice = false;   // --start-twice: it runs twice (Defender 2000 in-process: a second start)
+  std::string external_args;  // --external-args=a;b (tests: Defender 2000's own options)
   std::string preview_test;  // --preview-test=<game id>: its preview's frames to logs\preview, then quit  // --steam-add: ADD TO STEAM once, then quit (tests: with LLAMATRON_STEAM_ROOT)  // --window-size=WxH (screenshots for art; default 1280 x 800)
   bool match_refresh = true;  // --refresh=desktop: keep the desktop's refresh rate in fullscreen
   game::Options game;       // --flashes: keep the original screen flashes
@@ -214,6 +220,9 @@ Options ParseArgs(int argc, char** argv) {
     else if (Arg(a, "aspect", &v)) o.pal_aspect = v != "square";
     else if (a == "--steam-add") o.steam_add = true;
     else if (Arg(a, "preview-test", &v)) o.preview_test = v;
+    else if (a == "--start-twice") o.start_twice = true;
+    else if (Arg(a, "start", &v)) o.start = v;               // tests: the launcher's game with this id, then quit
+    else if (Arg(a, "external-args", &v)) o.external_args = v;  // tests: more for d2k, split at ';'
     else if (Arg(a, "window-size", &v)) std::sscanf(v.c_str(), "%dx%d", &o.window_w, &o.window_h);
     else if (a == "--flashes") o.game.flashes = true;
     else if (a == "--entry-lane") o.entry_lane = true;
@@ -246,6 +255,16 @@ void Present(SDL_Renderer* r) {
   companion::Frame(r);
   SDL_RenderPresent(r);
 }
+
+#ifdef LLAMATRON_D2K_INPROCESS
+// Defender 2000 in-process (d2k/inprocess.h): what it needs of the app.
+extern "C" {
+void llama_d2k_present(SDL_Renderer* r) { Present(r); }
+bool llama_d2k_second_screen(int* w, int* h) { return companion::Active() && companion::platform::Size(w, h); }
+void llama_d2k_set_second_content(void (*draw)(SDL_Renderer*, int, int)) { companion::SetContent(draw); }
+bool llama_d2k_pop_touch(float* x, float* y, int* phase) { return companion::PopTouch(x, y, phase); }
+}
+#endif
 
 void SaveRenderShot(SDL_Renderer* r, const std::string& path) {
   // The whole window (with the logical presentation on, only the picture's rectangle would be read).
@@ -1327,7 +1346,33 @@ GameEnd RunExternal(Context& c, const games::Game& g) {
                                    "--master=" + std::to_string(v * v),
                                    "--even=" + std::to_string(settings::Get("volume_normalise", 1) != 0 ? 1 : 0),
                                    "--fullscreen=" + std::to_string(fullscreen ? 1 : 0)};
+  for (size_t at = 0; at < c.opt->external_args.size();) {  // tests: --external-args=a;b
+    size_t end = c.opt->external_args.find(';', at);
+    if (end == std::string::npos) end = c.opt->external_args.size();
+    if (end > at) args.push_back(c.opt->external_args.substr(at, end - at));
+    at = end + 1;
+  }
   if (c.audio) SDL_ClearAudioStream(c.audio);
+#ifdef LLAMATRON_D2K_INPROCESS
+  // Built in (Android): run on our own window and renderer; the art pack beside the cartridge (d2k_art).
+  (void)exe;
+  args.push_back("--art=" + (fs::absolute(g.source).parent_path() / "d2k_art").string());
+  std::vector<std::string> all = {"d2k"};
+  all.insert(all.end(), args.begin(), args.end());
+  std::vector<char*> argv;
+  for (std::string& a : all) argv.push_back(a.data());
+  int lw = 0, lh = 0;
+  SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+  SDL_GetRenderLogicalPresentation(c.renderer, &lw, &lh, &mode);
+  SDL_SetRenderLogicalPresentation(c.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+  LOG("defender 2000: in-process, %s", g.source.string().c_str());
+  const int code = d2k_run(int(argv.size()), argv.data(), c.window, c.renderer);
+  SDL_SetRenderLogicalPresentation(c.renderer, lw, lh, mode);
+  SDL_SetRenderDrawBlendMode(c.renderer, SDL_BLENDMODE_BLEND);
+  LOG("defender 2000: back (%d)", code);
+  if (c.audio) SDL_ClearAudioStream(c.audio);
+  return code == 0 ? GameEnd::kToLauncher : GameEnd::kError;
+#else
   std::string error;
   int code = 0;
   if (!external::Run(c.window, exe, args, &error, &code)) {
@@ -1336,6 +1381,7 @@ GameEnd RunExternal(Context& c, const games::Game& g) {
     return GameEnd::kError;
   }
   return GameEnd::kToLauncher;
+#endif
 }
 
 // A game from the launcher's list: its disk (or folder), its save folder, installed there first if it needs it.
@@ -1686,7 +1732,13 @@ int main(int argc, char** argv) {
       return v;
     };
     l.SetDocsAvailable(docs_available());
-    for (;;) {
+    for (const games::Game& g : c.games)  // --start=<id> (tests): that game once, as from the launcher
+      if (!opt.start.empty() && g.id == opt.start) {
+        preview::Pause();
+        LOG("start: %s ended %d", g.id.c_str(), int(RunEntry(c, g, false)));
+        if (opt.start_twice) LOG("start: again, ended %d", int(RunEntry(c, g, false)));
+      }
+    for (; opt.start.empty();) {
       launcher::Action a = RunLauncher(c, l);
       if (a == launcher::Action::kQuit) break;
       if (a == launcher::Action::kSettings) {

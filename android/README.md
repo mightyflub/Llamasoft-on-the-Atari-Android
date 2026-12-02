@@ -22,6 +22,13 @@ Ayn...), phones (touch controls) and dual-screen handhelds such as the **Ayn Tho
   `CompanionDisplay.java`: an Android `Presentation` on the second display; the panel is drawn on our renderer,
   read back and copied there, at most ~30 times a second.)
 - Android's back button opens the panel in a game, and is Esc on the launcher (it no longer closes the app).
+- **Defender 2000** runs inside the app (owner 2026-12-02; on Windows it is `d2k.exe`, its own program): d2k's main as
+  a function on the app's window and renderer (`src/d2k/inprocess.h`), with its own menu. On a second screen that menu
+  is docked there and worked by touch (tap to change, drag to scroll, PAUSE / QUIT GAME buttons); Back pauses and
+  gives it the pad. Touch controls and pads work as in the ST games. The cartridge and the high-res art pack
+  (`d2k_art`, beside the cartridge) come from the release zip like the disks. The core's 68000 shares C names with
+  ours, so its files are compiled with `src/d2k/vj_rename.h`; d2k's crt / menu / settings namespaces are renamed by
+  macros (CMakeLists.txt). **The Android app is GPL-3** (the Virtual Jaguar core; licence in `files/game/licenses`).
 
 ## Game files
 
@@ -51,8 +58,6 @@ then from `android/`: `./gradlew assembleDebug` (`gradlew.bat` on Windows). The 
 
 - **CRT look**: its shaders are compiled for Direct3D 12 (DXIL) only; on Android the picture is drawn without it
   (the program falls back by itself). Next: SPIR-V builds of the four shaders for SDL's Vulkan GPU renderer.
-- **Defender 2000** is a separate program on Windows (`d2k.exe`); on Android it would have to run in-process. Not
-  offered yet (the cartridge isn't listed when `d2k` isn't there).
 - ADD TO STEAM and the fullscreen rows are hidden on Android.
 - Touch layout per game (e.g. Gridrunner's pointer under the finger) and an in-app way to pick disk images.
 - Tested so far: builds and the panel / touch code on Linux (`--companion=WxH` pretends a second screen); not yet

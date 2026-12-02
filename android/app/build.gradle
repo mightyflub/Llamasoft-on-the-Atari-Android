@@ -85,10 +85,11 @@ def copyGameAssets = tasks.register('copyGameAssets', Copy) {
     into generatedAssets.map { it.dir('game') }
     duplicatesStrategy = DuplicatesStrategy.INCLUDE  // (the release's docs over ours: the same files)
     from("${repo}/res/docs") { into 'docs' }
+    // Defender 2000 runs in the app on the Virtual Jaguar core: the app is GPL-3 (owner 2026-12-02).
+    from("${repo}/third_party/virtualjaguar/LICENSE") { into 'licenses'; rename { 'VIRTUAL-JAGUAR-GPL-3.txt' } }
+    from("${repo}/licenses")  { into 'licenses' }
     if (project.hasProperty('gameDir')) {
-        from(project.property('gameDir')) {
-            exclude '*.jag'  // (Defender 2000 needs d2k, which Android hasn't got yet)
-        }
+        from(project.property('gameDir'))  // (Defender 2000's cartridge and d2k_art too: it runs in the app)
     }
 }
 tasks.named('preBuild') { dependsOn copyGameAssets }

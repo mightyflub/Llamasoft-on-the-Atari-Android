@@ -36,7 +36,9 @@ void Install(bool from_launcher) {
   p.Choice("Auto fire (Classic)", "d2k_autofire", {"1", "0"}, {"On", "Off (one shot a press)"});
   p.Binds();
   p.Header("PICTURE");
+#ifndef D2K_INPROCESS   // (in-process: the app's window)
   p.Button("Fullscreen", menu::kToggleFullscreen);
+#endif
   p.Choice("Frame rate", "frame_cap", {"0", "60"}, {"Display rate", "60 (lighter: Steam Deck)"});
   auto native = [] { return settings::Num("d2k_native", 1) != 0; };
   p.Choice("Renderer", "d2k_native", {"1", "0"}, {"Native", "Emulation (original)"});

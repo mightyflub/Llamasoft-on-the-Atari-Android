@@ -131,11 +131,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(llamatron PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
-# Defender 2000 is built for Windows only so far (on Android it would have to run in-process: a later step).
-if(WIN32 OR LLAMATRON_D2K)
-# Defender 2000 (Atari Jaguar; moved here from the Tempest collection 2026-11-22): d2k.exe, its own program on the
-# Virtual Jaguar core (GPL-3, vendored in third_party/virtualjaguar with our patches - so d2k.exe is GPL-3; the ST
-# launcher starts it as a separate process). Notes: D2K.md.
+# Defender 2000 (Atari Jaguar; moved here from the Tempest collection 2026-11-22) on the Virtual Jaguar core (GPL-3,
+# vendored in third_party/virtualjaguar with our patches). Windows: d2k.exe, its own program (GPL-3; llamatron.exe stays
+# MIT-0), started by the launcher. Android (and Linux with LLAMATRON_D2K): built into the app and run in-process
+# (src/d2k/inprocess.h; owner 2026-12-02: the Android app becomes GPL-3). Notes: D2K.md.
+option(LLAMATRON_D2K "Defender 2000 inside the app (always on Android)" OFF)
+if(WIN32 OR ANDROID OR LLAMATRON_D2K)
 set(VJ_LTO_ENABLED OFF)
 function(vj_optimise target)
 endfunction()
@@ -145,25 +146,36 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
   target_compile_options(vj_core PRIVATE -w)
   target_compile_options(vj_libchdr PRIVATE -w)
 endif()
-configure_file(res/d2k.rc.in ${CMAKE_BINARY_DIR}/d2k.rc @ONLY)
-add_executable(d2k WIN32
-  ${CMAKE_BINARY_DIR}/d2k.rc
+set(D2K_SOURCES
   src/d2k/main.cpp src/d2k/host.cpp src/d2k/settings.cpp src/d2k/volume.cpp src/d2k/runlog.cpp src/d2k/menu.cpp
   src/d2k/pixfont.cpp src/d2k/d2k_menu.cpp src/d2k/controls.cpp src/d2k/traps.cpp src/d2k/gpulog.cpp
   src/d2k/jagsurvey.cpp src/d2k/d2k.cpp src/d2k/d2k_bonus.cpp src/d2k/d2k_stars.cpp src/d2k/perf.cpp src/d2k/sampler.cpp src/d2k/xbr.cpp
   src/d2k/crt.cpp src/d2k/crt_menu.cpp)
+if(WIN32)
+  configure_file(res/d2k.rc.in ${CMAKE_BINARY_DIR}/d2k.rc @ONLY)
+  add_executable(d2k WIN32 ${CMAKE_BINARY_DIR}/d2k.rc ${D2K_SOURCES})
+  target_link_libraries(d2k PRIVATE ws2_32 iphlpapi winmm)
+else()
+  # In-process: a static library linked into the app. Its namespaces crt / menu / settings are the app's names
+  # too, so they are renamed for its files (one program, two of each otherwise).
+  # The core's own Musashi shares C names with ours: renamed in its files.
+  target_compile_options(vj_core PRIVATE -include ${CMAKE_SOURCE_DIR}/src/d2k/vj_rename.h)
+  add_library(d2k STATIC ${D2K_SOURCES})
+  target_compile_definitions(d2k PRIVATE D2K_INPROCESS crt=d2kcrt menu=d2kui settings=d2ksettings)
+  set_target_properties(d2k PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(llamatron PRIVATE d2k)
+  target_compile_definitions(llamatron PRIVATE LLAMATRON_D2K_INPROCESS)
+endif()
 target_link_libraries(d2k PRIVATE vj_core SDL3::SDL3-static)
 target_compile_definitions(d2k PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-if(WIN32)
-  target_link_libraries(d2k PRIVATE ws2_32 iphlpapi winmm)
-endif()
 # Profile-guided optimisation of the core and d2k (2026-11-22, for the Steam Deck: ~10% less time a frame). The
 # profile res/pgo/d2k.profdata comes from Tools/d2k/pgo.bat (an instrumented build in build-pgo-gen, run on the boot,
-# the menus and the bench states); used when it is there. A stale profile is fine: code that changed since is
-# simply optimised without it. D2K_PGO_GENERATE=ON makes the instrumented build.
+# the menus and the bench states); used when it is there (Windows: the profile is the Windows clang's format). A stale
+# profile is fine: code that changed since is simply optimised without it. D2K_PGO_GENERATE=ON makes the
+# instrumented build.
 option(D2K_PGO_GENERATE "d2k.exe instrumented to write a profile (Tools/d2k/pgo.bat)" OFF)
 set(D2K_PGO_PROFILE "${CMAKE_SOURCE_DIR}/res/pgo/d2k.profdata")
-if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND WIN32)
   if(D2K_PGO_GENERATE)
     target_compile_options(vj_core PRIVATE -fprofile-instr-generate)
     target_compile_options(d2k PRIVATE -fprofile-instr-generate)
@@ -181,7 +193,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 # The high-res art pack (Tools/d2k/d2k_art_pack.py; made from the cartridge's pictures, so kept in Private\, not in
 # git) next to the exe, when it's there.
-if(EXISTS "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art/pack.txt")
+if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art/pack.txt")
   add_custom_command(TARGET d2k POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art" $<TARGET_FILE_DIR:d2k>/d2k_art)
 endif()

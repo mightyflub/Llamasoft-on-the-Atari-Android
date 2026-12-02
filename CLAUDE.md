@@ -59,7 +59,13 @@ elease\Llamatron-<ver>-windows.zip (no game
   Tests: --companion=1240x1080 --companion-shot=N:<bmp> --companion-tap=N:x,y (works with SDL_VIDEO_DRIVER=offscreen).
 - Touch (touch.cpp): an SDL virtual gamepad fed by fingers; attached when touched with no real pad, detached when
   one connects. Android back = F1 in a game, Esc on the launcher.
-- Not done: CRT shaders as SPIR-V (no CRT on Android yet), Defender 2000 in-process, per-game touch layouts,
+- Defender 2000 in-process (owner 2026-12-02: "ok with the app becoming gpl-3"): CMake builds src/d2k + vj_core as a
+  static lib (d2k) on Android / -DLLAMATRON_D2K=ON; namespaces renamed by defines (crt=d2kcrt menu=d2kui
+  settings=d2ksettings), vj_core's Musashi m68k_* renamed by a forced include (src/d2k/vj_rename.h). main.cpp
+  RunExternal calls d2k_run (src/d2k/inprocess.h) with our window / renderer, --art=<cart dir>/d2k_art; it presents
+  through our Present, and its menu is docked on the second screen (companion::SetContent / PopTouch, d2k menu
+  SetDocked / Touch). The APK is GPL-3. Test: --start=defender2000 --start-twice --external-args=a;b.
+- Not done: CRT shaders as SPIR-V (no CRT on Android yet), d2k's CRT on Android, per-game touch layouts,
   in-app disk import. CI: .github/workflows/android.yml (APK artifact + a Linux build with the companion smoke).
 
 ## Defender 2000 (Atari Jaguar; moved in from C:\Tempest2k 2026-11-22, branch d2k) - read D2K.md first

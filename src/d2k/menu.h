@@ -22,6 +22,7 @@ Nav ReadNav(SDL_Gamepad* pad, const bool* keys);
 // Action ids Update returns. The common ones; a game numbers its own from kGameAction.
 enum Action : int {
   kNone = 0, kClose, kQuit, kToggleFullscreen, kReturnToTitle, kSaveState, kLoadState,
+  kOpenMenu,   // the docked panel's PAUSE (Touch): open it (the game waits, the pad works it)
   kGameAction = 100
 };
 
@@ -79,6 +80,14 @@ int Update(const Nav& nav, uint64_t now_ns);   // an Action (or a game's own id)
 void Draw(SDL_Renderer* ren, int out_w, int out_h);
 // Text shown next to the slot_info items for the current slot ("empty", "8 Nov 22:14").
 void SetSlotInfo(std::function<std::string()> f);
+
+// A second screen (dual-screen handhelds, Android in-process build): the panel is shown there all the time (Draw at
+// that screen's size, no slide), worked by touch while the game runs; Open (Back) still pauses and hands it the pad.
+void SetDocked(bool on);
+bool Docked();
+// A touch on the docked panel, in the pixels of its last Draw: phase 0 down, 1 move, 2 up. A tap acts on the row
+// (sections fold, choices step: left half back, right half on) or button under it; a drag scrolls. An Action.
+int Touch(float x, float y, int phase);
 
 // A short message drawn over the game for a moment (e.g. "Camera: fixed").
 void Toast(const std::string& text, uint64_t now_ns);

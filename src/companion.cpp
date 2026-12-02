@@ -31,6 +31,7 @@ std::vector<Shot> g_shots;
 std::vector<Tap> g_taps;
 std::deque<platform::TouchEvent> g_test_touches;
 std::vector<uint8_t> g_test_picture;
+void (*g_content)(SDL_Renderer*, int, int) = nullptr;  // SetContent
 
 }  // namespace
 
@@ -104,7 +105,12 @@ void Frame(SDL_Renderer* r) {
   SDL_SetRenderTarget(r, g_target);
   SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
   SDL_RenderClear(r);
-  menu::Draw(r);
+  if (g_content) {
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    g_content(r, w, h);
+  } else {
+    menu::Draw(r);
+  }
   SDL_Surface* got = SDL_RenderReadPixels(r, nullptr);
   SDL_SetRenderTarget(r, was);
   SDL_SetRenderDrawColor(r, cr, cg, cb, ca);
@@ -132,6 +138,18 @@ menu::Result Pump() {
     g_dirty = true;
   }
   return result;
+}
+
+void SetContent(void (*draw)(SDL_Renderer*, int, int)) {
+  g_content = draw;
+  g_dirty = true;
+}
+
+bool PopTouch(float* x, float* y, int* phase) {
+  platform::TouchEvent t;
+  if (!platform::PopTouch(&t)) return false;
+  *x = t.x, *y = t.y, *phase = t.phase;
+  return true;
 }
 
 void Shutdown() {
