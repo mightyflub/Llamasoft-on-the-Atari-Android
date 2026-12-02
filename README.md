@@ -1,6 +1,90 @@
-# Llamasoft on the Atari 3.0
+# Llamasoft on the Atari for Android 1.0
 
 ![Llamasoft on the Atari](res/cover.png)
+
+**An Android fork of [Llamasoft on the Atari](https://github.com/jedeyesniv-art/Llamasoft-on-the-Atari):
+Jeff Minter's Atari ST, Falcon and Jaguar games, remastered and running on Android handhelds, with dual-screen
+support.**
+
+Everything below the first section describes the original Windows project, and all of it carries over: the
+remastered rendering, the CRT+ and CRT++ looks, the hand-tuned pad controls, savestates, Llamazap and Defender
+2000. This fork adds an Android build of the same code.
+
+## About this fork
+
+**Tested on one device so far: the Ayn Thor, a dual-screen handheld.** It should run
+on other Android handhelds with built-in controls (Retroid, Odin and similar) and on phones, but none of those
+have been tried yet. Reports are welcome.
+
+What the Android version does:
+
+- **Dual-screen support.** On a handheld with a second screen, such as the Thor, the game plays on the top screen
+  and the settings panel stays open on the bottom one, laid out for touch: switches, sliders, save and load
+  states, pause and quit. Press **BACK** to pause the game and move the pad to the bottom screen; press BACK or B
+  to give it back. Defender 2000's own menu docks there the same way.
+- **Built-in controls** act as an ordinary pad, so every game's controls, button remapping and the settings
+  panel work as on the PC.
+- **Phones:** with no pad connected, touching the screen brings up an on-screen pad with twin sticks.
+- **Every game is included in the APK** and unpacked on the first start: the ten games from the original
+  release, Defender 2000's cartridge and its high-resolution art.
+- **The CRT+ and CRT++ looks** run on the GPU through Vulkan.
+- **Crash reports:** if the app ever stops, the next start shows what happened, so it can be fixed without a
+  computer attached.
+
+### Installing
+
+Download the APK from [Releases](https://github.com/mightyflub/Llamasoft-on-the-Atari-Android/releases) and open
+it on the device. You may need to allow installs from your browser or file manager. Later builds install over
+earlier ones, keeping your saves and settings.
+
+### Building it yourself
+
+**On GitHub (the easiest way):** fork this repository and let Actions build it. The workflow
+(`.github/workflows/android.yml`) builds a release APK on every push and keeps it as the artifact
+**LlamasoftOnTheAtari-android**. It takes the game files from the latest release zip of the original project. To
+sign the APK with your own key, so that each build installs as an update, add these four Actions secrets:
+
+| Secret | What it holds |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | your keystore file, base64-encoded (`base64 -w0 my.keystore`) |
+| `ANDROID_KEYSTORE_PASSWORD` | the keystore's password |
+| `ANDROID_KEY_ALIAS` | the key's alias |
+| `ANDROID_KEY_PASSWORD` | the key's password |
+
+Make a keystore with `keytool -genkey -v -keystore my.keystore -alias llamasoft -keyalg RSA -keysize 2048
+-validity 10000`, and keep it safe: you need the same key for every update. Without the secrets the build is
+signed with a debug key. Publishing a GitHub release also builds the APK and attaches it to that release.
+
+**On your own computer:**
+
+1. Clone with the submodules: `git clone --recursive https://github.com/mightyflub/Llamasoft-on-the-Atari-Android`
+2. Install Android Studio or the SDK command-line tools, with SDK platform 35, NDK 27.2.12479018 and CMake 3.31.6,
+   and a JDK 17.
+3. From `android/`, run `./gradlew assembleDebug` (`gradlew.bat` on Windows). To put the games inside the APK,
+   add `-PgameDir=<folder>`, pointing at the `game` folder from the original project's release zip. Without it,
+   copy the disk images to `Android/data/io.github.mightyflub.llamasoftatari/files/game/` on the device.
+4. Install with `adb install -r app/build/outputs/apk/debug/*.apk`. `adb logcat -s llamasoft` shows the log.
+
+More detail, including how the second screen and Defender 2000 work inside the app, is in
+[android/README.md](android/README.md).
+
+### Licence
+
+The Android app is **GPL-3**, because Defender 2000 runs inside it on the Virtual Jaguar emulator core, which is
+GPL-3. The rest of the original project's code stays MIT No Attribution (see `LICENSE` and
+`licenses/THIRD-PARTY-NOTICES.txt`).
+
+### Thanks
+
+This fork exists because of **John ([jedeyesniv-art](https://github.com/jedeyesniv-art))**, who wrote Llamasoft on
+the Atari: the emulation, the remasters, the controls, the CRT looks and the patient detective work that brought
+every one of these games back. The Android version is a thin layer on top of that work. Thank you, John.
+
+And thanks to **Jeff Minter** and Llamasoft for the games themselves.
+
+---
+
+# Llamasoft on the Atari 3.0 (the original project)
 
 **Jeff Minter's Atari ST, Falcon and Jaguar games, remastered for modern screens and pads, with the original
 game code running untouched underneath.**

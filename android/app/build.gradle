@@ -22,7 +22,7 @@ android {
         targetSdk = 35
         // Rises with every CI run (GITHUB_RUN_NUMBER), so a new APK installs over the last one.
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
-        versionName = '3.0.1-android'
+        versionName = '1.0'
         externalNativeBuild {
             cmake {
                 arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-24'
