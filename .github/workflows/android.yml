@@ -124,10 +124,16 @@ jobs:
           submodules: recursive
       - name: Build
         run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build clang
+          # glslang: the SPIR-V check below; mesa's lavapipe: a Vulkan device, so the CRT runs as on Android
+          sudo apt-get update && sudo apt-get install -y ninja-build clang glslang-tools mesa-vulkan-drivers
           cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON -DLLAMATRON_D2K=ON
           cmake --build build --target llamatron
+      - name: SPIR-V shaders match their HLSL
+        run: |
+          python3 Tools/build_spirv.py
+          git diff --quiet -- '*.spv.h' || echo "::warning title=shaders::the committed .spv.h differ from this glslang's build (run Tools/build_spirv.py)"
+          git checkout -- '*.spv.h'
       - name: Second screen smoke test
         run: |
           mkdir -p ud
@@ -150,8 +156,9 @@ jobs:
           SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy timeout 300 ./build/llamatron --window --userdata=ud2 \
             --start=defender2000 --start-twice --companion=1240x1080 --companion-shot=200:d2k-lower.bmp \
             --companion-tap=220:300,400 "--external-args=--winshot=900:d2k-main.bmp" || true
-          grep -E "defender 2000|start:" ud2/llamatron.log | while IFS= read -r l; do echo "::notice title=d2k::$l"; done
+          grep -E "defender 2000|start:|crt|renderer" ud2/llamatron.log | while IFS= read -r l; do echo "::notice title=d2k::$l"; done
           test "$(grep -c 'defender 2000: back (0)' ud2/llamatron.log)" = 2
+          grep -q 'crt: SPIR-V shaders' ud2/llamatron.log && grep -q 'crt shader ready' ud2/llamatron.log
           python3 -c "
           import struct
           d = open('d2k-main.bmp', 'rb').read()

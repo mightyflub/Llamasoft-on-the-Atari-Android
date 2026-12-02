@@ -65,7 +65,11 @@ elease\Llamatron-<ver>-windows.zip (no game
   RunExternal calls d2k_run (src/d2k/inprocess.h) with our window / renderer, --art=<cart dir>/d2k_art; it presents
   through our Present, and its menu is docked on the second screen (companion::SetContent / PopTouch, d2k menu
   SetDocked / Touch). The APK is GPL-3. Test: --start=defender2000 --start-twice --external-args=a;b.
-- Not done: CRT shaders as SPIR-V (no CRT on Android yet), d2k's CRT on Android, per-game touch layouts,
+- CRT on Android (owner 2026-12-02: "all the crt filters"): Tools/build_spirv.py (glslang, apt glslang-tools;
+  --auto-sampled-textures = SDL GPU's combined samplers, set 2 / uniforms set 3) -> <name>.spv.h beside each .dxil.h,
+  both crt.cpp take SPIR-V when the device has no DXIL (renderer asked for SPIR-V off Windows: Vulkan). Checked on
+  lavapipe (SDL_VIDEO_DRIVER=offscreen + mesa-vulkan-drivers): CRT+, CRT++, D2K CRT++ with its art; CI does too.
+- Not done: per-game touch layouts,
   in-app disk import. CI: .github/workflows/android.yml (APK artifact + a Linux build with the companion smoke).
 
 ## Defender 2000 (Atari Jaguar; moved in from C:\Tempest2k 2026-11-22, branch d2k) - read D2K.md first

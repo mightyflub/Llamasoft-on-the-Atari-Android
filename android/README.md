@@ -54,10 +54,14 @@ Locally: Android Studio (or the SDK command-line tools) with SDK platform 35, ND
 then from `android/`: `./gradlew assembleDebug` (`gradlew.bat` on Windows). The APK is in
 `app/build/outputs/apk/debug/`. Install with `adb install -r <apk>`; `adb logcat -s llamasoft` shows the log.
 
+## CRT look
+
+The CRT+, CRT++ and Defender 2000 shaders run on SDL's GPU renderer through Vulkan: `Tools/build_spirv.py`
+(glslang, `apt install glslang-tools`) compiles the same HLSL to SPIR-V (`<name>.spv.h`, committed). Re-run it
+after changing a shader. Without Vulkan the app falls back to the plain renderer, without the CRT.
+
 ## Not done yet
 
-- **CRT look**: its shaders are compiled for Direct3D 12 (DXIL) only; on Android the picture is drawn without it
-  (the program falls back by itself). Next: SPIR-V builds of the four shaders for SDL's Vulkan GPU renderer.
 - ADD TO STEAM and the fullscreen rows are hidden on Android.
 - Touch layout per game (e.g. Gridrunner's pointer under the finger) and an in-app way to pick disk images.
 - Tested so far: builds and the panel / touch code on Linux (`--companion=WxH` pretends a second screen); not yet
