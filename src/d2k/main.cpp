@@ -258,7 +258,10 @@ std::string SlotInfo(const fs::path& dir) {
   auto p = StatePath(dir);
   std::string slot = "slot " + std::to_string(int(settings::Num("state_slot", 1)));
   if (!fs::exists(p, ec)) return slot + ": empty";
-  auto t = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(p, ec));
+  // (clock_cast is missing from the NDK's libc++: shift by the two clocks' 'now' instead.)
+  auto ft = fs::last_write_time(p, ec);
+  auto t = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+      ft - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
   std::time_t tt = std::chrono::system_clock::to_time_t(t);
   char buf[64];
   std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&tt));
