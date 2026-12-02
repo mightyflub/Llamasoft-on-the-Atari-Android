@@ -83,9 +83,12 @@ android {
 // assets/game: the docs (and the disk images, with -PgameDir).
 def copyGameAssets = tasks.register('copyGameAssets', Copy) {
     into generatedAssets.map { it.dir('game') }
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE  // (the release's docs over ours: the same files)
     from("${repo}/res/docs") { into 'docs' }
     if (project.hasProperty('gameDir')) {
-        from(project.property('gameDir'))
+        from(project.property('gameDir')) {
+            exclude '*.jag'  // (Defender 2000 needs d2k, which Android hasn't got yet)
+        }
     }
 }
 tasks.named('preBuild') { dependsOn copyGameAssets }
