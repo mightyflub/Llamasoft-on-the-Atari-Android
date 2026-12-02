@@ -523,6 +523,22 @@ int main(int argc, char** argv) {
   };
 
   SDL_Gamepad* pad = nullptr;
+  // The pad to read: a real one before a virtual one (the app's touch pad). In-process the pads were connected
+  // before we started (their ADDED events went to the app), so look at what is there now, and again on a change.
+  auto pick_pad = [&] {
+    int n = 0;
+    SDL_JoystickID best = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+      for (int i = 0; i < n; ++i)
+        if (!best || (SDL_IsJoystickVirtual(best) && !SDL_IsJoystickVirtual(ids[i]))) best = ids[i];
+      SDL_free(ids);
+    }
+    if (pad && best && SDL_GetGamepadID(pad) == best) return;
+    if (pad) SDL_CloseGamepad(pad);
+    pad = best ? SDL_OpenGamepad(best) : nullptr;
+    if (pad) SDL_Log("d2k: pad %s", SDL_GetGamepadName(pad));
+  };
+  pick_pad();
   const double frame_ns = 1e9 / host::Fps();
   uint64_t next = SDL_GetTicksNS();
   bool running = true;
@@ -615,10 +631,12 @@ int main(int argc, char** argv) {
         menu::Toast(on ? "High-res art on" : "High-res art off (original)", now);
       } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
-      else if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(e.gdevice.which);
-      else if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
-        SDL_CloseGamepad(pad);
-        pad = nullptr;
+      else if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
+          SDL_CloseGamepad(pad);
+          pad = nullptr;
+        }
+        pick_pad();
       }
     }
     const bool* keys = SDL_GetKeyboardState(nullptr);
