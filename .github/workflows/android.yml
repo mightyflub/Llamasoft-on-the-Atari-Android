@@ -31,25 +31,60 @@ jobs:
             tail -n 15 sdk.log | while IFS= read -r line; do echo "::error title=sdkmanager::$line"; done
             exit 1
           fi
+      - id: signing
+        name: Signing key (from the repository's secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # Names only are reported, never values.
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$ANDROID_KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$ANDROID_KEY_PASSWORD" ] || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then echo "::error title=signing::secrets missing or empty:$missing"; exit 1; fi
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.keystore" 2>/dev/null; then
+            echo "::error title=signing::ANDROID_KEYSTORE_BASE64 isn't valid base64"; exit 1; fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" > ks.txt 2>&1; then
+            echo "::error title=signing::the keystore doesn't open with ANDROID_KEYSTORE_PASSWORD (or ANDROID_KEYSTORE_BASE64 isn't the whole keystore): $(head -c 200 ks.txt | tr '\n' ' ')"; exit 1; fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error title=signing::no key called ANDROID_KEY_ALIAS in the keystore; it has: $(grep -i 'PrivateKeyEntry' ks.txt | cut -d, -f1 | tr '\n' ' ')"; exit 1; fi
+          # The key's own password: export it to a throwaway keystore with it (fails if it is wrong).
+          if ! keytool -importkeystore -srckeystore "$RUNNER_TEMP/release.keystore" -srcstorepass "$ANDROID_KEYSTORE_PASSWORD" \
+               -srcalias "$ANDROID_KEY_ALIAS" -srckeypass "$ANDROID_KEY_PASSWORD" -destkeystore "$RUNNER_TEMP/check.p12" \
+               -deststoretype pkcs12 -deststorepass checkcheck -destkeypass checkcheck -noprompt > kp.txt 2>&1; then
+            echo "::error title=signing::ANDROID_KEY_PASSWORD doesn't unlock the key: $(head -c 200 kp.txt | tr '\n' ' ')"; exit 1; fi
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "::notice title=signing::all four secrets present, the keystore opens, the alias is there and its password works"
       - id: build
         name: Build
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          if ! ./gradlew --no-daemon assembleDebug > build.log 2>&1; then
+          if ! ./gradlew --no-daemon assembleRelease > build.log 2>&1; then
             # (the errors as annotations: readable without the log)
             grep -E "error:|FAILED|What went wrong|CMake Error|undefined reference|not found|Could not" -A2 build.log | head -40 \
               | while IFS= read -r line; do echo "::error title=gradle::$line"; done
             tail -n 25 build.log | while IFS= read -r line; do echo "::warning title=gradle tail::$line"; done
             exit 1
           fi
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | grep -m1 "SHA-256")
+          echo "::notice title=signed::$(basename "$apk"), versionCode $GITHUB_RUN_NUMBER, $cert"
       - uses: actions/upload-artifact@v4
         with:
-          name: LlamasoftOnTheAtari-android-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: LlamasoftOnTheAtari-android
+          path: android/app/build/outputs/apk/release/*.apk
       - name: Which step failed
         if: failure()
-        run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, build ${{ steps.build.outcome }}"
+        run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, signing ${{ steps.signing.outcome }}, build ${{ steps.build.outcome }}"
 
   linux:
     runs-on: ubuntu-latest
