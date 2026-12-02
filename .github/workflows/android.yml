@@ -112,6 +112,12 @@ jobs:
         with:
           name: LlamasoftOnTheAtari-android
           path: android/app/build/outputs/apk/release/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          # libmain.so with its symbols: crash.txt's offsets -> llvm-symbolizer --obj=libmain.so <offset>
+          name: libmain-symbols
+          path: android/app/build/intermediates/cxx/**/obj/arm64-v8a/libmain.so
+          if-no-files-found: warn
       - name: Which step failed
         if: failure()
         run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, signing ${{ steps.signing.outcome }}, disks ${{ steps.disks.outcome }}, build ${{ steps.build.outcome }}"

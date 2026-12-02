@@ -69,6 +69,11 @@ elease\Llamatron-<ver>-windows.zip (no game
   --auto-sampled-textures = SDL GPU's combined samplers, set 2 / uniforms set 3) -> <name>.spv.h beside each .dxil.h,
   both crt.cpp take SPIR-V when the device has no DXIL (renderer asked for SPIR-V off Windows: Vulkan). Checked on
   lavapipe (SDL_VIDEO_DRIVER=offscreen + mesa-vulkan-drivers): CRT+, CRT++, D2K CRT++ with its art; CI does too.
+  Build 19 crashed on the Thor when a game started (cause unknown, no logs). Since: crash.cpp on POSIX = a signal
+  handler writing userdata/crash.txt (signal, CrashStage/CrashScope stage, renderer, stack as libmain.so offsets;
+  CI uploads libmain-symbols); the next start shows it in a message box, keeps last-crash.txt, and if it was on
+  the GPU renderer sets gpu_renderer 0 (GENERAL > GPU RENDERER; off = SDL's default renderer, no CRT).
+  crt::WarmUp draws CRT++ and CRT+ off screen in Init, so pipeline failures happen at start.
 - Not done: per-game touch layouts,
   in-app disk import. CI: .github/workflows/android.yml (APK artifact + a Linux build with the companion smoke).
 

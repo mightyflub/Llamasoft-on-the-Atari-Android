@@ -580,6 +580,7 @@ bool LoadState(Context& c, st::Machine& m, const fs::path& path, const std::stri
 }
 
 GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input::Mode mode) {
+  CrashScope crash_scope("a game");
   Options& opt = *c.opt;
   std::string error;
   disk::Program program;
@@ -1338,6 +1339,7 @@ bool Install(Context& c, const games::Game& g, const std::map<std::string, disk:
 // A game that isn't an ST game (Defender 2000: d2k.exe next to ours): its own program, given the cartridge, its save
 // folder (userdata\<id>), our master volume and loudness levelling and fullscreen; we wait underneath (external.cpp).
 GameEnd RunExternal(Context& c, const games::Game& g) {
+  CrashScope crash_scope("defender 2000");
   const fs::path exe = games::ExeDir() / g.external;
   const double v = std::clamp(settings::Get("volume", 1.0), 0.0, 1.0);
   const bool fullscreen = c.window && (SDL_GetWindowFlags(c.window) & SDL_WINDOW_FULLSCREEN);
@@ -1641,9 +1643,27 @@ int main(int argc, char** argv) {
   fs::create_directories(c.save_dir, ec);
   logging::Open(opt.log.empty() ? (c.save_dir / "llamatron.log").string().c_str() : opt.log.c_str());
   InstallCrashHandler();
+  // The last run's crash (Android: a signal; crash.cpp), shown once the window is up. A crash with the GPU renderer
+  // turns it off (gpu_renderer 0: the plain picture, no CRT) so the next start works; the panel turns it back on.
+  const fs::path crash_path = c.save_dir / "crash.txt";
+  std::string last_crash;
+  if (FILE* f = std::fopen(crash_path.string().c_str(), "rb")) {
+    char buf[4096];
+    last_crash.assign(buf, std::fread(buf, 1, sizeof buf - 1, f));
+    std::fclose(f);
+    fs::copy_file(crash_path, c.save_dir / "last-crash.txt", fs::copy_options::overwrite_existing, ec);
+    fs::remove(crash_path, ec);
+    LOG("the last run stopped:\n%s", last_crash.c_str());
+  }
+  SetCrashFile(crash_path.string());
 
   // Settings (userdata\settings.txt, key=value; reread while running when it changes).
   settings::Load((c.save_dir / "settings.txt").string());
+  bool gpu_turned_off = false;
+  if (last_crash.find("renderer gpu") != std::string::npos && settings::Get("gpu_renderer", 1) != 0) {
+    settings::Set("gpu_renderer", 0);
+    gpu_turned_off = true;
+  }
   // Fullscreen is borderless at the desktop's mode (owner 2026-11-01: no blink when switching away); setting
   // fullscreen_exclusive=1 switches the display to a refresh rate that is a multiple of the game's instead.
   if (settings::Get("fullscreen_exclusive", 0) == 0) opt.match_refresh = false;
@@ -1685,7 +1705,20 @@ int main(int argc, char** argv) {
                                 opt.window_h > 0 ? opt.window_h : st::kScreenH * 4,
                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     c.renderer = crt::CreateRenderer(c.window);
-    if (c.renderer) crt::Init(c.renderer);
+    if (c.renderer) {
+      static char note[96];
+      std::snprintf(note, sizeof note, "renderer %s", SDL_GetRendererName(c.renderer));
+      CrashNote(note);
+      CrashScope scope("crt init");
+      crt::Init(c.renderer);
+    }
+    if (!last_crash.empty()) {
+      std::string text = "Llamasoft on the Atari stopped last time.\n\n" + last_crash.substr(0, 1500);
+      if (gpu_turned_off)
+        text += "\nThe GPU renderer (which the CRT looks need) is now off: Settings > GENERAL > GPU RENDERER turns "
+                "it back on.";
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "The last run crashed", text.c_str(), c.window);
+    }
     SDL_SetRenderVSync(c.renderer, 1);
     if (opt.match_refresh) ChooseFullscreenMode(c.window, 50.0);
     if (opt.fullscreen) SDL_SetWindowFullscreen(c.window, true);
@@ -1718,6 +1751,7 @@ int main(int argc, char** argv) {
     RunProgram(c);
   } else {
     launcher::Launcher l(c.renderer, &c.games);
+    CrashStage("the launcher");
     preview::Init(c.renderer, c.save_dir);
     preview::SetGames(c.games);
     l.Enter(0);

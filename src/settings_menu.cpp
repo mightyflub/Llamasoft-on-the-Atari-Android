@@ -91,6 +91,10 @@ const std::vector<Item>& Items() {
       {"general", "BUTTON NAMES", "button_names", Kind::kChoice, 0, 0, 3, 1, {"AUTO", "XBOX", "PLAYSTATION", "NINTENDO"},
        "How buttons are named on these pages and the hints: AUTO follows the pad (PlayStation and Switch pads get "
        "their own names)."},
+      {"general", "GPU RENDERER", "gpu_renderer", Kind::kToggle, 1, 0, 1, 1, {},
+       "Draws with the GPU (Vulkan on Android), which the CRT looks need. Off: the plain picture, no CRT. Turned off "
+       "by itself after a crash with it.",
+       true},
       {"general", "EXCLUSIVE FULLSCREEN", "fullscreen_exclusive", Kind::kToggle, 0, 0, 1, 1, {},
        "Switches the display to a 50 / 100 Hz mode for even motion, at the cost of a blink when switching away.",
        true},
