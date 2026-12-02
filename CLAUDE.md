@@ -53,6 +53,9 @@ elease\Llamatron-<ver>-windows.zip (no game
 - Second screen (owner 2026-12-02: "Settings panel always open"): menu::Dock / SetExternal / Draw / Touch; the
   panel is drawn into a texture, read back (companion::Frame before every present: main.cpp Present) and copied
   into the Presentation's Surface (android_display.cpp). The game keeps running; PAUSE = the panel's Open (pad).
+  Touch layout there (owner 2026-12-02: "more suitable for touchscreen but also allow controller use"): settings_menu.cpp
+  DrawTouch - ~30 letters across, rows 3 letters high, switches / < > / full-width sliders (drag), DEFAULT button;
+  pad focus = Back (game paused, frame + CONTROLLER, top screen hint "SETTINGS ON THE LOWER SCREEN"), Back / B back.
   Tests: --companion=1240x1080 --companion-shot=N:<bmp> --companion-tap=N:x,y (works with SDL_VIDEO_DRIVER=offscreen).
 - Touch (touch.cpp): an SDL virtual gamepad fed by fingers; attached when touched with no real pad, detached when
   one connects. Android back = F1 in a game, Esc on the launcher.
