@@ -13,9 +13,11 @@ Ayn...), phones (touch controls) and dual-screen handhelds such as the **Ayn Tho
   half, for the twin-stick games), A / B / X / Y bottom right, LB / LT and RB / RT at the top corners, BACK (the
   settings panel) and START at the top middle. It goes away when a real pad connects.
 - **Dual screens (Ayn Thor)**: the game plays on the main screen and the **settings panel stays open on the second
-  screen** (owner's choice, 2026-12-02), worked by touch while the game runs: tap a heading to open / fold it, tap
-  a value to change it (sliders: tap where you want it), drag to scroll. PAUSE hands the panel to the pad (as BACK
-  does on one screen), RESUME gives it back, QUIT TO THE DISKS leaves the game. Save / load state rows work while
+  screen** (owner's choice, 2026-12-02), laid out for fingers and worked by touch while the game runs: rows a
+  finger high, tap a heading to open / fold it, toggles are switches, choices have < > halves, sliders run across
+  the screen (tap or drag), drag the list to scroll, DEFAULT puts the picked row back. The pad: **BACK pauses the
+  game and moves the pad to the lower screen** (a frame round it, "CONTROLLER" at the top, the top screen says
+  so); BACK or B gives the pad back to the game. PAUSE / RESUME do the same by touch, QUIT GAME leaves it. Save / load state rows work while
   playing. In the launcher the second screen shows every setting. (`src/companion.cpp`, `src/android_display.cpp`,
   `CompanionDisplay.java`: an Android `Presentation` on the second display; the panel is drawn on our renderer,
   read back and copied there, at most ~30 times a second.)

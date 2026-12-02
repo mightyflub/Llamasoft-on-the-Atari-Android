@@ -1209,7 +1209,8 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       } else {
         crt::DrawPicture(renderer, shown, view);
       }
-      const char* hint = menu::IsOpen()       ? nullptr
+      // (the panel on the second screen: the game waits, this says where the pad went)
+      const char* hint = menu::IsOpen()       ? (companion::Active() ? "PAUSED: SETTINGS ON THE LOWER SCREEN\nBACK: PLAY" : nullptr)
                          : remaster::Message() ? remaster::Message()
                                                : input::Hint(&machine);
       std::string renamed;  // the hint's button names for the player's own buttons (remap)
