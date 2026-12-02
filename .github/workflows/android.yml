@@ -48,8 +48,17 @@ jobs:
           if [ -n "$missing" ]; then echo "::error title=signing::secrets missing or empty:$missing"; exit 1; fi
           if ! printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.keystore" 2>/dev/null; then
             echo "::error title=signing::ANDROID_KEYSTORE_BASE64 isn't valid base64"; exit 1; fi
-          if ! keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" > ks.txt 2>&1; then
-            echo "::error title=signing::the keystore doesn't open with ANDROID_KEYSTORE_PASSWORD (or ANDROID_KEYSTORE_BASE64 isn't the whole keystore): $(head -c 200 ks.txt | tr '\n' ' ')"; exit 1; fi
+          # What the keystore is (size, kind) and whether the passwords carry stray spaces / newlines: no values.
+          ks="$RUNNER_TEMP/release.keystore"
+          magic=$(head -c 4 "$ks" | od -An -tx1 | tr -d ' ')
+          case "$magic" in feedfeed) kind="JKS";; 3082*) kind="PKCS12";; *) kind="unknown (starts $magic)";; esac
+          trimmed() { [ "$1" = "$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')" ] && echo no || echo YES; }
+          echo "::notice title=keystore::$(stat -c %s "$ks") bytes, $kind; spaces/newlines around: store password $(trimmed "$ANDROID_KEYSTORE_PASSWORD"), alias $(trimmed "$ANDROID_KEY_ALIAS"), key password $(trimmed "$ANDROID_KEY_PASSWORD")"
+          if ! keytool -list -keystore "$ks" -storepass "$ANDROID_KEYSTORE_PASSWORD" > ks.txt 2>&1; then
+            echo "::error title=signing::the keystore doesn't open with ANDROID_KEYSTORE_PASSWORD (or ANDROID_KEYSTORE_BASE64 isn't the whole keystore): $(head -c 200 ks.txt | tr '\n' ' ')"
+            if keytool -list -keystore "$ks" -storepass "$ANDROID_KEY_PASSWORD" > /dev/null 2>&1; then
+              echo "::error title=signing::it opens with ANDROID_KEY_PASSWORD's value - the two passwords are swapped or the store password is the key one"; fi
+            exit 1; fi
           if ! keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
             echo "::error title=signing::no key called ANDROID_KEY_ALIAS in the keystore; it has: $(grep -i 'PrivateKeyEntry' ks.txt | cut -d, -f1 | tr '\n' ' ')"; exit 1; fi
           # The key's own password: export it to a throwaway keystore with it (fails if it is wrong).
