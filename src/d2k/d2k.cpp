@@ -45,6 +45,7 @@ extern uint32_t gpu_pc, gpu_reg_bank_0[32], gpu_reg_bank_1[32];}
 
 namespace d2k {
 namespace {
+std::string g_hires_dir;   // SetArtDir: the art pack's folder (else d2k_art next to the program)
 
 bool g_active = false;
 void (*g_chain)(uint32_t, uint64_t, int) = nullptr;
@@ -1275,7 +1276,12 @@ void OnBlitBonus(uint32_t cmd, uint32_t who) {
   }
 }
 
+void SetArtDir(const std::string& dir) { g_hires_dir = dir; }
+
 bool Install() {
+  static bool installed = false;   // (in-process: the app may start the game again - the hooks chain once)
+  if (installed) return true;
+  installed = true;
   g_bonus_chain = vjHostBlit;
   vjHostBlit = OnBlitBonus;
   vjHostM68kWriteLo = 0xF03FFC, vjHostM68kWriteHi = 0xF03FFF;
@@ -2186,7 +2192,7 @@ SDL_Surface* LoadArgb(const std::string& path) {
 void HiLoad(SDL_Renderer* ren) {
   g_hi.tried = true;
   const char* base = SDL_GetBasePath();
-  const std::string dir = std::string(base ? base : "") + "d2k_art/";
+  const std::string dir = !g_hires_dir.empty() ? g_hires_dir + "/" : std::string(base ? base : "") + "d2k_art/";
   std::ifstream f(dir + "pack.txt");
   if (!f) return;
   std::string line;

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 
+#include "crash.h"
 #include "log.h"
 #include "settings.h"
 
@@ -15,6 +16,15 @@ namespace {
 #include "shaders/glow.dxil.h"
 #include "shaders/psy_trail.dxil.h"
 #include "shaders/psy_mix.dxil.h"
+#include "shaders/crt.spv.h"
+#include "shaders/glow.spv.h"
+#include "shaders/psy_trail.spv.h"
+#include "shaders/psy_mix.spv.h"
+
+// The device takes DXIL (D3D12: Windows) or SPIR-V (Vulkan: Android, Linux): Tools/build_shaders.py /
+// build_spirv.py make both from the same HLSL. Set by Init.
+static bool g_spirv = false;
+static SDL_GPUShaderFormat ShaderFormat() { return g_spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_DXIL; }
 
 // The shader's cbuffer (six float4s, see crt.frag.hlsl).
 struct Params {
@@ -200,10 +210,10 @@ bool MakeGlow(SDL_Renderer* r) {
   g_sampler = SDL_CreateGPUSampler(g_device, &si);
   if (!g_sampler) return false;
   SDL_GPUShaderCreateInfo info{};
-  info.code = k_glow_dxil;
-  info.code_size = sizeof(k_glow_dxil);
+  info.code = g_spirv ? k_glow_spv : k_glow_dxil;
+  info.code_size = g_spirv ? sizeof(k_glow_spv) : sizeof(k_glow_dxil);
   info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
+  info.format = ShaderFormat();
   info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   info.num_samplers = 1;
   if (!(g_lin_shader = SDL_CreateGPUShader(g_device, &info))) return false;
@@ -224,7 +234,7 @@ SDL_GPURenderState* PsyState(SDL_Renderer* r, const unsigned char* code, size_t 
   info.code = code;
   info.code_size = size;
   info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
+  info.format = ShaderFormat();
   info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   info.num_samplers = 2;
   info.num_uniform_buffers = 1;
@@ -242,8 +252,8 @@ bool MakePsy(SDL_Renderer* r) {
   SDL_SetTextureBlendMode(g_cur, SDL_BLENDMODE_NONE);
   for (SDL_Texture** t : {&g_trail[0], &g_trail[1], &g_out})
     if (!(*t = GlowTexture(r, kPsyW, kPsyH))) return false;
-  g_trail_state = PsyState(r, k_psy_trail_dxil, sizeof(k_psy_trail_dxil), &g_trail_shader);
-  g_mix_state = PsyState(r, k_psy_mix_dxil, sizeof(k_psy_mix_dxil), &g_mix_shader);
+  g_trail_state = PsyState(r, g_spirv ? k_psy_trail_spv : k_psy_trail_dxil, g_spirv ? sizeof(k_psy_trail_spv) : sizeof(k_psy_trail_dxil), &g_trail_shader);
+  g_mix_state = PsyState(r, g_spirv ? k_psy_mix_spv : k_psy_mix_dxil, g_spirv ? sizeof(k_psy_mix_spv) : sizeof(k_psy_mix_dxil), &g_mix_shader);
   return g_trail_state && g_mix_state;
 }
 
@@ -253,6 +263,7 @@ void Blit(SDL_Renderer* r, SDL_Texture* from) {
 }
 
 void BuildGlow(SDL_Renderer* r, SDL_Texture* picture) {
+  CrashScope crash_scope("crt glow");
   SDL_Texture* old_target = SDL_GetRenderTarget(r);
   int lw = 0, lh = 0;
   SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
@@ -299,6 +310,7 @@ void BuildGlow(SDL_Renderer* r, SDL_Texture* picture) {
 
 // CRT++: the picture through the trails and the bleed into g_out (see Psy).
 void RunPsy(SDL_Renderer* r, SDL_Texture* picture) {
+  CrashScope crash_scope("crt++ trail");
   const uint64_t now = SDL_GetTicksNS();
   const float dt = g_psy_last ? std::clamp(float(double(now - g_psy_last) / 1e9), 0.0f, 0.1f) : 0.02f;
   g_psy_last = now;
@@ -378,9 +390,20 @@ void RunPsy(SDL_Renderer* r, SDL_Texture* picture) {
 SDL_Renderer* CreateRenderer(SDL_Window* window) {
   SDL_PropertiesID props = SDL_CreateProperties();
   SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+  if (settings::Get("gpu_renderer", 1) == 0) {  // off (by the player, or after a crash with it: main.cpp)
+    LOG("crt: GPU renderer off (gpu_renderer 0)");
+    SDL_DestroyProperties(props);
+    SDL_Renderer* r = SDL_CreateRenderer(window, nullptr);
+    if (r) LOG("renderer %s", SDL_GetRendererName(r));
+    return r;
+  }
   const char* name = SDL_getenv("LLAMATRON_RENDERER");  // tests: another renderer (direct3d11, ...)
   SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name ? name : "gpu");
   SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
+#ifndef SDL_PLATFORM_WINDOWS
+  // Vulkan elsewhere (Android, Linux; on Windows only DXIL, so it stays D3D12).
+  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true);
+#endif
   SDL_Renderer* r = SDL_CreateRendererWithProperties(props);
   SDL_DestroyProperties(props);
   if (!r) {
@@ -391,18 +414,48 @@ SDL_Renderer* CreateRenderer(SDL_Window* window) {
   return r;
 }
 
+// Every pass drawn once off screen at start (CRT++, then CRT+), so the GPU builds its pipelines now: a driver that
+// can't fails here, at start ("crt warm-up" in the crash file), not in the middle of a game.
+void DrawPicture(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_FRect& view, float src_w, float src_h);
+void WarmUp(SDL_Renderer* r) {
+  CrashScope crash_scope("crt warm-up");
+  SDL_Texture* pic = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 320, 200);
+  SDL_Texture* out = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 640, 400);
+  if (pic && out) {
+    SDL_Texture* old_target = SDL_GetRenderTarget(r);
+    SDL_SetRenderTarget(r, pic);
+    SDL_SetRenderDrawColor(r, 200, 120, 40, 255);
+    SDL_RenderClear(r);
+    SDL_SetRenderTarget(r, out);
+    const int mode = g_mode;
+    for (int m : {2, 1}) {
+      g_mode = m;
+      DrawPicture(r, pic, SDL_FRect{0, 0, 640, 400}, 320, 200);
+    }
+    g_mode = mode;
+    SDL_SetRenderTarget(r, old_target);
+    SDL_FlushRenderer(r);
+    LOG("crt: warm-up drawn");
+  }
+  if (pic) SDL_DestroyTexture(pic);
+  if (out) SDL_DestroyTexture(out);
+}
+
 bool Init(SDL_Renderer* renderer) {
   g_device = SDL_GetGPURendererDevice(renderer);
   if (!g_device) return false;
-  if (!(SDL_GetGPUShaderFormats(g_device) & SDL_GPU_SHADERFORMAT_DXIL)) {
-    LOG("crt: the GPU device takes no DXIL");
+  const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(g_device);
+  if (!(formats & (SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV))) {
+    LOG("crt: the GPU device takes neither DXIL nor SPIR-V");
     return false;
   }
+  g_spirv = !(formats & SDL_GPU_SHADERFORMAT_DXIL);
+  LOG("crt: %s shaders", g_spirv ? "SPIR-V" : "DXIL");
   SDL_GPUShaderCreateInfo info{};
-  info.code = k_crt_dxil;
-  info.code_size = sizeof(k_crt_dxil);
+  info.code = g_spirv ? k_crt_spv : k_crt_dxil;
+  info.code_size = g_spirv ? sizeof(k_crt_spv) : sizeof(k_crt_dxil);
   info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
+  info.format = ShaderFormat();
   info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   info.num_samplers = 1 + (kLevels - 1);
   info.num_uniform_buffers = 1;
@@ -444,6 +497,7 @@ bool Init(SDL_Renderer* renderer) {
                                  ? "in float"
                                  : "in 8 bits");
   LoadSettings();
+  WarmUp(renderer);
   LOG("crt shader ready, %s", g_mode == 2 ? "CRT++" : g_mode ? "on" : "off");
   return true;
 }
@@ -549,6 +603,7 @@ void SetGame(const std::string& id) {
 }
 
 void DrawPicture(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_FRect& view, float src_w, float src_h) {
+  CrashScope crash_scope("crt draw");
   if (!Enabled()) {
     SDL_RenderTexture(renderer, texture, nullptr, &view);
     return;

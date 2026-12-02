@@ -16,7 +16,9 @@
 //   Keys in the window: Esc / pad Back = settings menu, F4 high-res art, F6 wide screen, F7 smooth motion,
 //   F8 native / emulated picture, F9 CRT, F5 reloads the settings, F11 fullscreen.
 #include <SDL3/SDL.h>
+#ifndef D2K_INPROCESS
 #include <SDL3/SDL_main.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +39,9 @@
 #include "d2k_menu.h"
 #include "gpulog.h"
 #include "host.h"
+#ifdef D2K_INPROCESS
+#include "inprocess.h"
+#endif
 #include "jagsurvey.h"
 #include "menu.h"
 #include "perf.h"
@@ -253,7 +258,10 @@ std::string SlotInfo(const fs::path& dir) {
   auto p = StatePath(dir);
   std::string slot = "slot " + std::to_string(int(settings::Num("state_slot", 1)));
   if (!fs::exists(p, ec)) return slot + ": empty";
-  auto t = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(p, ec));
+  // (clock_cast is missing from the NDK's libc++: shift by the two clocks' 'now' instead.)
+  auto ft = fs::last_write_time(p, ec);
+  auto t = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+      ft - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
   std::time_t tt = std::chrono::system_clock::to_time_t(t);
   char buf[64];
   std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&tt));
@@ -264,7 +272,16 @@ const char* kSettingsHeader = "# Defender 2000 (d2k.exe) settings. Edit while th
 
 }  // namespace
 
+#ifdef D2K_INPROCESS
+// The app's window and renderer (inprocess.h): null for d2k.exe.
+extern "C" int d2k_run(int argc, char** argv, SDL_Window* host_win, SDL_Renderer* host_ren) {
+  const bool inproc = host_win && host_ren;
+#else
 int main(int argc, char** argv) {
+  SDL_Window* const host_win = nullptr;
+  SDL_Renderer* const host_ren = nullptr;
+  const bool inproc = false;
+#endif
   std::string rom, wav, userdata;
   bool headless = false;
   int frames = 600;
@@ -331,6 +348,8 @@ int main(int argc, char** argv) {
       std::sscanf(v.c_str(), "%d:%d:%x", &peek0, &peek1, &peek_addr);
     } else if (a == "--novsync") {
       novsync = true;
+    } else if (a.rfind("--art=", 0) == 0) {
+      d2k::SetArtDir(val("--art="));
     } else if (a == "--from-launcher") {
       from_launcher = true;
     } else if (a == "--menu" || a == "--menu=all") {
@@ -372,7 +391,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   fs::create_directories(userdata);
-  if (from_launcher) runlog::Start(fs::absolute(userdata), "d2k");   // no console: <userdata>\logs\d2k.log
+  if (from_launcher && !inproc) runlog::Start(fs::absolute(userdata), "d2k");   // (in-process: the app's log)   // no console: <userdata>\logs\d2k.log
   settings::SetDefaultText(kSettingsHeader);
   settings::Load((fs::path(userdata) / "d2k_settings.txt").string());
   volume::Init("d2k", master, even);
@@ -470,15 +489,19 @@ int main(int argc, char** argv) {
     if (!wav.empty()) WriteWav(wav, all_audio, uint32_t(host::SampleRate()));
     eeprom.SaveIfChanged();
     host::Unload();
-    SDL_Quit();
+    if (!inproc) SDL_Quit();
     return 0;
   }
 
   // (The window's icon: the exe's own, res/d2k.rc.)
-  SDL_Window* win = SDL_CreateWindow("Defender 2000", win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-  if (settings::Num("fullscreen", fullscreen_default) != 0) SDL_SetWindowFullscreen(win, true);
+  SDL_Window* win = inproc ? host_win
+                           : SDL_CreateWindow("Defender 2000", win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  if (!inproc && settings::Num("fullscreen", fullscreen_default) != 0) SDL_SetWindowFullscreen(win, true);
   // SDL's GPU renderer (D3D12) for the CRT shaders; the default renderer if it isn't available (no CRT then).
-  SDL_Renderer* ren = crt::CreateRenderer(win);
+  // In-process: the app's renderer (the CRT where it offers the shaders, else none).
+  SDL_Renderer* ren = inproc ? host_ren : crt::CreateRenderer(win);
+  int vsync_was = 1;
+  if (inproc) SDL_GetRenderVSync(ren, &vsync_was);
   if (ren && !crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
   SDL_HideCursor();
   SDL_SetRenderVSync(ren, novsync ? 0 : 1);
@@ -494,11 +517,28 @@ int main(int argc, char** argv) {
   if (audio) SDL_ResumeAudioStreamDevice(audio);
 
   auto set_fullscreen = [&](bool on) {
+    if (inproc) return;   // (the app's window: its own setting)
     SDL_SetWindowFullscreen(win, on);
     settings::Save("fullscreen", on ? "1" : "0");
   };
 
   SDL_Gamepad* pad = nullptr;
+  // The pad to read: a real one before a virtual one (the app's touch pad). In-process the pads were connected
+  // before we started (their ADDED events went to the app), so look at what is there now, and again on a change.
+  auto pick_pad = [&] {
+    int n = 0;
+    SDL_JoystickID best = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+      for (int i = 0; i < n; ++i)
+        if (!best || (SDL_IsJoystickVirtual(best) && !SDL_IsJoystickVirtual(ids[i]))) best = ids[i];
+      SDL_free(ids);
+    }
+    if (pad && best && SDL_GetGamepadID(pad) == best) return;
+    if (pad) SDL_CloseGamepad(pad);
+    pad = best ? SDL_OpenGamepad(best) : nullptr;
+    if (pad) SDL_Log("d2k: pad %s", SDL_GetGamepadName(pad));
+  };
+  pick_pad();
   const double frame_ns = 1e9 / host::Fps();
   uint64_t next = SDL_GetTicksNS();
   bool running = true;
@@ -513,6 +553,11 @@ int main(int argc, char** argv) {
   uint64_t pace_draw = 0;
   double pace_t = 0;
   sampler::Start();   // (test: D2K_SAMPLE=<file>)
+  bool quit_app = false;   // in-process: an SDL quit, put back for the app afterwards
+#ifdef D2K_INPROCESS
+  // A second screen (Ayn Thor): the menu docked there, worked by touch; Back still pauses and gives it the pad.
+  if (inproc) llama_d2k_set_second_content([](SDL_Renderer* r, int w, int h) { menu::Draw(r, w, h); });
+#endif
   while (running) {
     // Frame rate (setting frame_cap: 0 = the display's, 60 = at most 60 pictures a second - less work, e.g. the Steam
     // Deck at 90 Hz). Slots on a fixed 60 Hz grid; each picture goes to the first refresh after its slot (on 90 Hz:
@@ -551,10 +596,11 @@ int main(int argc, char** argv) {
     }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_QUIT) running = false, quit_app = true;
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) SDL_HideCursor();   // no mouse use: keep it out of view
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) SDL_ShowCursor();
-      else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen())
+      else if (e.type == SDL_EVENT_KEY_DOWN && (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_AC_BACK) &&
+               !menu::IsOpen())
         menu::Open();
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F5) {
         settings::Reload();
@@ -585,10 +631,12 @@ int main(int argc, char** argv) {
         menu::Toast(on ? "High-res art on" : "High-res art off (original)", now);
       } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
-      else if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(e.gdevice.which);
-      else if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
-        SDL_CloseGamepad(pad);
-        pad = nullptr;
+      else if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
+          SDL_CloseGamepad(pad);
+          pad = nullptr;
+        }
+        pick_pad();
       }
     }
     const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -597,11 +645,9 @@ int main(int argc, char** argv) {
     uint32_t pressed = held & ~prev_held;
     prev_held = held;
 
-    if (menu::IsOpen()) {
-      menu::Nav nav = menu::ReadNav(pad, keys);
-      for (int b = 0; b < controls::kButtonCount; ++b)
-        if (pressed >> b & 1) { nav.new_button = b; break; }
-      switch (menu::Update(nav, now)) {
+    // What the menu asked for (its pad Update or, docked, a touch).
+    auto act = [&](int action) {
+      switch (action) {
         case menu::kQuit: running = false; break;
         case d2k_menu::kRestart:
           host::Reset();
@@ -632,6 +678,27 @@ int main(int argc, char** argv) {
         }
         default: break;
       }
+    };
+#ifdef D2K_INPROCESS
+    int second_w = 0, second_h = 0;
+    const bool second = inproc && llama_d2k_second_screen(&second_w, &second_h);
+    menu::SetDocked(second);
+    for (float tx, ty; second;) {
+      int phase = 0;
+      if (!llama_d2k_pop_touch(&tx, &ty, &phase)) break;
+      const int a = menu::Touch(tx, ty, phase);
+      if (a == menu::kOpenMenu) menu::Open();
+      else if (a != menu::kNone) act(a);
+    }
+    if (second && menu::IsOpen()) menu::Toast("Paused: the menu is on the lower screen", now);
+#else
+    const bool second = false;
+#endif
+    if (menu::IsOpen()) {
+      menu::Nav nav = menu::ReadNav(pad, keys);
+      for (int b = 0; b < controls::kButtonCount; ++b)
+        if (pressed >> b & 1) { nav.new_button = b; break; }
+      act(menu::Update(nav, now));
       next = now;   // paused: no catching up afterwards
     } else {
       if (back && !prev_back) menu::Open();
@@ -785,7 +852,7 @@ int main(int argc, char** argv) {
     SDL_RenderClear(ren);
     if (use_crt) crt::DrawPicture(ren, scene, SDL_FRect{0, 0, float(ww), float(wh)}, crt_src_w, crt_src_h);
     else SDL_RenderTexture(ren, scene, nullptr, nullptr);
-    if (menu::Shown()) menu::Draw(ren, ww, wh);
+    if (menu::Shown() && !second) menu::Draw(ren, ww, wh);   // (docked: on the second screen)
     menu::DrawToast(ren, ww, wh, now);
     static int presents = 0;
     if (menu_test && presents++ == 0) menu::Open(menu_test == 2);
@@ -810,7 +877,11 @@ int main(int argc, char** argv) {
     perf_t2 = SDL_GetTicksNS();
     perf::Add("crt + menu", perf_t2 - perf_crt);
     perf::Add("compose", perf_t2 - perf_t1);
-    SDL_RenderPresent(ren);
+#ifdef D2K_INPROCESS
+    if (inproc) llama_d2k_present(ren);
+    else
+#endif
+      SDL_RenderPresent(ren);
     {
       const uint64_t t3 = SDL_GetTicksNS();
       if (pace_log)   // test: PACE_LOG=1 - per present: frames emulated, draw time, t, when the present returned (ms)
@@ -827,6 +898,25 @@ int main(int argc, char** argv) {
   host::Unload();
   if (pad) SDL_CloseGamepad(pad);
   if (audio) SDL_DestroyAudioStream(audio);
+  if (inproc) {   // the app's window and renderer carry on: give back what we set, free what we made
+#ifdef D2K_INPROCESS
+    llama_d2k_set_second_content(nullptr);
+#endif
+    menu::SetDocked(false);
+    menu::Close();
+    SDL_SetRenderTarget(ren, nullptr);
+    SDL_SetRenderVSync(ren, vsync_was);
+    if (tex) SDL_DestroyTexture(tex);
+    if (pic_sharp.big) SDL_DestroyTexture(pic_sharp.big);
+    if (pic_sharp.x4) SDL_DestroyTexture(pic_sharp.x4);
+    SDL_ShowCursor();
+    if (quit_app) {
+      SDL_Event q{};
+      q.type = SDL_EVENT_QUIT;
+      SDL_PushEvent(&q);
+    }
+    return 0;
+  }
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
   SDL_DestroyWindow(win);

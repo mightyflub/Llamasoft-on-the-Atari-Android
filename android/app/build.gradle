@@ -1,0 +1,95 @@
+// The Android build: the same native program as llamatron.exe (../../CMakeLists.txt, as libmain.so) under SDL's
+// Java activity (third_party/SDL's own Java sources, used as they are) and ours (src/main/java).
+//
+// Game data: the docs from res/docs always; disk images only when given: -PgameDir=<folder> packs that folder's
+// files (the release's game\ folder) into the APK, copied to Android/data/<app>/files/game on first start.
+// Without it the player copies their disk images there (over USB) - see android/README.md.
+plugins {
+    id 'com.android.application'
+}
+
+def repo = file('../..')
+def generatedAssets = layout.buildDirectory.dir('generated/llamasoft-assets')
+
+android {
+    namespace = 'io.github.mightyflub.llamasoftatari'
+    compileSdk = 35
+    ndkVersion = '27.2.12479018'
+
+    defaultConfig {
+        applicationId = 'io.github.mightyflub.llamasoftatari'
+        minSdk = 24
+        targetSdk = 35
+        // Rises with every CI run (GITHUB_RUN_NUMBER), so a new APK installs over the last one.
+        versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionName = '1.0'
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-24'
+                targets 'llamatron'
+            }
+        }
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'  // handhelds and phones; x86_64 for the emulator
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('../../CMakeLists.txt')
+            version = '3.31.6'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += "${repo}/third_party/SDL/android-project/app/src/main/java"
+            assets.srcDirs += generatedAssets
+        }
+    }
+
+    // Release signing: one key for every build, so updates install over the app without uninstalling. CI gives
+    // it from the repository's secrets (ANDROID_KEYSTORE_BASE64 decoded to a file, its passwords, the alias);
+    // without them a release build falls back to the debug key.
+    def keystore = System.getenv('ANDROID_KEYSTORE_FILE')
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile = file(keystore)
+                storePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword = System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+// assets/game: the docs (and the disk images, with -PgameDir).
+def copyGameAssets = tasks.register('copyGameAssets', Copy) {
+    into generatedAssets.map { it.dir('game') }
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE  // (the release's docs over ours: the same files)
+    from("${repo}/res/docs") { into 'docs' }
+    // Defender 2000 runs in the app on the Virtual Jaguar core: the app is GPL-3 (owner 2026-12-02).
+    from("${repo}/third_party/virtualjaguar/LICENSE") { into 'licenses'; rename { 'VIRTUAL-JAGUAR-GPL-3.txt' } }
+    from("${repo}/licenses")  { into 'licenses' }
+    if (project.hasProperty('gameDir')) {
+        from(project.property('gameDir'))  // (Defender 2000's cartridge and d2k_art too: it runs in the app)
+    }
+}
+tasks.named('preBuild') { dependsOn copyGameAssets }

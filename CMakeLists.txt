@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(Llamatron VERSION 3.0.1 LANGUAGES C CXX RC)
+project(Llamatron VERSION 3.0.1 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,13 +36,29 @@ endforeach()
 file(COPY ${MUSASHI_SRC}/softfloat DESTINATION ${MUSASHI_GEN})
 configure_file(${CMAKE_SOURCE_DIR}/src/musashi/m68kconf.h ${MUSASHI_GEN}/m68kconf.h COPYONLY)
 
-add_executable(m68kmake ${MUSASHI_GEN}/m68kmake.c)
-target_compile_definitions(m68kmake PRIVATE _CRT_SECURE_NO_WARNINGS)
-add_custom_command(
-  OUTPUT ${MUSASHI_GEN}/m68kops.c ${MUSASHI_GEN}/m68kops.h
-  COMMAND m68kmake ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
-  DEPENDS m68kmake ${MUSASHI_GEN}/m68k_in.c
-  WORKING_DIRECTORY ${MUSASHI_GEN})
+if(CMAKE_CROSSCOMPILING)
+  # Cross builds (Android): m68kmake has to run on the build machine, so the opcode tables are made now, by the
+  # build machine's own C compiler.
+  find_program(HOST_CC NAMES cc gcc clang REQUIRED)
+  execute_process(COMMAND ${HOST_CC} -O1 -o ${MUSASHI_GEN}/m68kmake_host ${MUSASHI_GEN}/m68kmake.c
+                  RESULT_VARIABLE host_cc_result)
+  if(NOT host_cc_result EQUAL 0)
+    message(FATAL_ERROR "couldn't build m68kmake with the host compiler ${HOST_CC}")
+  endif()
+  execute_process(COMMAND ${MUSASHI_GEN}/m68kmake_host ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
+                  WORKING_DIRECTORY ${MUSASHI_GEN} RESULT_VARIABLE m68kmake_result)
+  if(NOT m68kmake_result EQUAL 0)
+    message(FATAL_ERROR "m68kmake failed")
+  endif()
+else()
+  add_executable(m68kmake ${MUSASHI_GEN}/m68kmake.c)
+  target_compile_definitions(m68kmake PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_custom_command(
+    OUTPUT ${MUSASHI_GEN}/m68kops.c ${MUSASHI_GEN}/m68kops.h
+    COMMAND m68kmake ${MUSASHI_GEN} ${MUSASHI_GEN}/m68k_in.c
+    DEPENDS m68kmake ${MUSASHI_GEN}/m68k_in.c
+    WORKING_DIRECTORY ${MUSASHI_GEN})
+endif()
 
 add_library(musashi STATIC
   ${MUSASHI_GEN}/m68kcpu.c ${MUSASHI_GEN}/m68kdasm.c ${MUSASHI_GEN}/m68kops.c
@@ -50,9 +69,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(musashi PRIVATE -w)
 endif()
 
-configure_file(res/llamatron.rc.in ${CMAKE_BINARY_DIR}/llamatron.rc @ONLY)
-add_executable(llamatron WIN32
-  ${CMAKE_BINARY_DIR}/llamatron.rc
+set(LLAMATRON_SOURCES
   src/main.cpp
   src/machine.cpp
   src/cpu_musashi.cpp
@@ -81,13 +98,30 @@ add_executable(llamatron WIN32
   src/savestate.cpp
   src/settings.cpp
   src/settings_menu.cpp
-  src/steam.cpp
-  src/external.cpp
   src/preview.cpp
   src/rumble.cpp
   src/glyphs.cpp
   src/log.cpp
-  src/crash.cpp)
+  src/crash.cpp
+  src/touch.cpp
+  src/companion.cpp)
+# Windows only: ADD TO STEAM and starting d2k.exe as its own process. Elsewhere stand-ins (platform_stubs.cpp).
+if(WIN32)
+  list(APPEND LLAMATRON_SOURCES src/steam.cpp src/external.cpp)
+else()
+  list(APPEND LLAMATRON_SOURCES src/platform_stubs.cpp)
+endif()
+if(ANDROID)
+  # Android: SDL's Java activity loads libmain.so and calls SDL_main (android/, Gradle builds this through CMake).
+  add_library(llamatron SHARED ${LLAMATRON_SOURCES} src/android_display.cpp)
+  set_target_properties(llamatron PROPERTIES OUTPUT_NAME main)
+  target_link_libraries(llamatron PRIVATE android log)
+elseif(WIN32)
+  configure_file(res/llamatron.rc.in ${CMAKE_BINARY_DIR}/llamatron.rc @ONLY)
+  add_executable(llamatron WIN32 ${CMAKE_BINARY_DIR}/llamatron.rc ${LLAMATRON_SOURCES})
+else()
+  add_executable(llamatron ${LLAMATRON_SOURCES})
+endif()
 target_link_libraries(llamatron PRIVATE SDL3::SDL3-static musashi)
 # miniaudio 0.11.21 (public domain / MIT-0), as in our Neon port: loopback capture of the PC's sound.
 target_include_directories(llamatron PRIVATE ${CMAKE_SOURCE_DIR}/third_party/miniaudio)
@@ -97,9 +131,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(llamatron PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
-# Defender 2000 (Atari Jaguar; moved here from the Tempest collection 2026-11-22): d2k.exe, its own program on the
-# Virtual Jaguar core (GPL-3, vendored in third_party/virtualjaguar with our patches - so d2k.exe is GPL-3; the ST
-# launcher starts it as a separate process). Notes: D2K.md.
+# Defender 2000 (Atari Jaguar; moved here from the Tempest collection 2026-11-22) on the Virtual Jaguar core (GPL-3,
+# vendored in third_party/virtualjaguar with our patches). Windows: d2k.exe, its own program (GPL-3; llamatron.exe stays
+# MIT-0), started by the launcher. Android (and Linux with LLAMATRON_D2K): built into the app and run in-process
+# (src/d2k/inprocess.h; owner 2026-12-02: the Android app becomes GPL-3). Notes: D2K.md.
+option(LLAMATRON_D2K "Defender 2000 inside the app (always on Android)" OFF)
+if(WIN32 OR ANDROID OR LLAMATRON_D2K)
 set(VJ_LTO_ENABLED OFF)
 function(vj_optimise target)
 endfunction()
@@ -109,25 +146,36 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
   target_compile_options(vj_core PRIVATE -w)
   target_compile_options(vj_libchdr PRIVATE -w)
 endif()
-configure_file(res/d2k.rc.in ${CMAKE_BINARY_DIR}/d2k.rc @ONLY)
-add_executable(d2k WIN32
-  ${CMAKE_BINARY_DIR}/d2k.rc
+set(D2K_SOURCES
   src/d2k/main.cpp src/d2k/host.cpp src/d2k/settings.cpp src/d2k/volume.cpp src/d2k/runlog.cpp src/d2k/menu.cpp
   src/d2k/pixfont.cpp src/d2k/d2k_menu.cpp src/d2k/controls.cpp src/d2k/traps.cpp src/d2k/gpulog.cpp
   src/d2k/jagsurvey.cpp src/d2k/d2k.cpp src/d2k/d2k_bonus.cpp src/d2k/d2k_stars.cpp src/d2k/perf.cpp src/d2k/sampler.cpp src/d2k/xbr.cpp
   src/d2k/crt.cpp src/d2k/crt_menu.cpp)
+if(WIN32)
+  configure_file(res/d2k.rc.in ${CMAKE_BINARY_DIR}/d2k.rc @ONLY)
+  add_executable(d2k WIN32 ${CMAKE_BINARY_DIR}/d2k.rc ${D2K_SOURCES})
+  target_link_libraries(d2k PRIVATE ws2_32 iphlpapi winmm)
+else()
+  # In-process: a static library linked into the app. Its namespaces crt / menu / settings are the app's names
+  # too, so they are renamed for its files (one program, two of each otherwise).
+  # The core's own Musashi shares C names with ours: renamed in its files.
+  target_compile_options(vj_core PRIVATE -include ${CMAKE_SOURCE_DIR}/src/d2k/vj_rename.h)
+  add_library(d2k STATIC ${D2K_SOURCES})
+  target_compile_definitions(d2k PRIVATE D2K_INPROCESS crt=d2kcrt menu=d2kui settings=d2ksettings)
+  set_target_properties(d2k PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(llamatron PRIVATE d2k)
+  target_compile_definitions(llamatron PRIVATE LLAMATRON_D2K_INPROCESS)
+endif()
 target_link_libraries(d2k PRIVATE vj_core SDL3::SDL3-static)
 target_compile_definitions(d2k PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-if(WIN32)
-  target_link_libraries(d2k PRIVATE ws2_32 iphlpapi winmm)
-endif()
 # Profile-guided optimisation of the core and d2k (2026-11-22, for the Steam Deck: ~10% less time a frame). The
 # profile res/pgo/d2k.profdata comes from Tools/d2k/pgo.bat (an instrumented build in build-pgo-gen, run on the boot,
-# the menus and the bench states); used when it is there. A stale profile is fine: code that changed since is
-# simply optimised without it. D2K_PGO_GENERATE=ON makes the instrumented build.
+# the menus and the bench states); used when it is there (Windows: the profile is the Windows clang's format). A stale
+# profile is fine: code that changed since is simply optimised without it. D2K_PGO_GENERATE=ON makes the
+# instrumented build.
 option(D2K_PGO_GENERATE "d2k.exe instrumented to write a profile (Tools/d2k/pgo.bat)" OFF)
 set(D2K_PGO_PROFILE "${CMAKE_SOURCE_DIR}/res/pgo/d2k.profdata")
-if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND WIN32)
   if(D2K_PGO_GENERATE)
     target_compile_options(vj_core PRIVATE -fprofile-instr-generate)
     target_compile_options(d2k PRIVATE -fprofile-instr-generate)
@@ -145,7 +193,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 # The high-res art pack (Tools/d2k/d2k_art_pack.py; made from the cartridge's pictures, so kept in Private\, not in
 # git) next to the exe, when it's there.
-if(EXISTS "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art/pack.txt")
+if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art/pack.txt")
   add_custom_command(TARGET d2k POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Private/d2k/d2k_art" $<TARGET_FILE_DIR:d2k>/d2k_art)
+endif()
 endif()

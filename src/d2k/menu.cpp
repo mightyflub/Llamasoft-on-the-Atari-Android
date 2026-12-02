@@ -33,6 +33,16 @@ int g_capture = 0;                    // the function waiting for a button (0 = 
 std::string g_toast;
 uint64_t g_toast_until = 0;
 std::function<std::string()> g_slot_info;
+// Docked on a second screen (SetDocked): what the last Draw put where, for Touch.
+bool g_docked = false;
+struct Hit { int item; float y0, y1; };
+struct TouchButton { SDL_FRect rect; int action; };
+std::vector<Hit> g_hits;
+std::vector<TouchButton> g_touch_buttons;
+float g_hit_lh = 1, g_hit_w = 1;
+int g_total_lines = 0, g_view_lines = 1;
+bool g_touching = false, g_dragging = false;
+float g_touch_y0 = 0, g_touch_scroll0 = 0;
 
 bool Visible(const Item& i) { return !i.when || i.when(); }
 
@@ -210,8 +220,10 @@ Nav ReadNav(SDL_Gamepad* pad, const bool* keys) {
 }
 
 bool IsOpen() { return g_open; }
+void SetDocked(bool on) { g_docked = on; }
+bool Docked() { return g_docked; }
 bool Shown() {
-  if (g_open) return true;
+  if (g_open || g_docked) return true;
   return SDL_GetTicksNS() < g_changed_at + kSlideNs;   // sliding out
 }
 void Open(bool expand_all) {
@@ -342,15 +354,17 @@ void Draw(SDL_Renderer* ren, int w, int h) {
   // Slide: eased in over kSlideNs when opening, out when closing.
   uint64_t now = SDL_GetTicksNS();
   float t = std::clamp(float(double(now - g_changed_at) / double(kSlideNs)), 0.f, 1.f);
-  float shown = g_open ? t : 1 - t;
+  float shown = g_open || g_docked ? (g_docked ? 1.f : t) : 1 - t;
   shown = 1 - (1 - shown) * (1 - shown);   // ease out
   if (shown <= 0) return;
+  g_hits.clear(), g_touch_buttons.clear();
   const float secs = float(double(now % 100000000000ull) / 1e9);
 
-  const float u = Unit(h);                    // one font pixel
+  // Docked (a screen of its own, for fingers): bigger, about 36 letters across, the whole width.
+  const float u = g_docked ? std::max(2.f, std::min(h / 190.f, w / (36 * 6.f))) : Unit(h);   // one font pixel
   const float cw = 6 * u, lh = 11 * u;        // character advance / line height
   const float pad = 7 * u;
-  const float pw = std::floor(std::min(float(w), std::max(w * 0.5f, 44 * cw + 2 * pad)));   // panel width
+  const float pw = g_docked ? float(w) : std::floor(std::min(float(w), std::max(w * 0.5f, 44 * cw + 2 * pad)));
   const float ox = -pw * (1 - shown);         // the slide
   const float x0 = ox + pad;
   const int cols = std::max(10, int((pw - 2 * pad) / cw));
@@ -371,7 +385,8 @@ void Draw(SDL_Renderer* ren, int w, int h) {
   if (pixfont::TextWidth(name, tu) > pw - 2 * pad) tu = u;
   pixfont::Text(ren, name, x0, pad, tu, g_accent, 1.f, -1, 1.3f);
   const float sub_y = pad + 7 * tu + 3.5f * u;
-  pixfont::Text(ren, g_paused_note ? sub + "  -  game paused" : sub, x0, sub_y, u, dim, 0.9f, -1, 0.f);
+  pixfont::Text(ren, g_paused_note && (g_open || !g_docked) ? sub + "  -  game paused" : g_docked ? sub + "  -  touch" : sub,
+                x0, sub_y, u, g_docked && g_open ? g_accent : dim, 0.9f, -1, 0.f);
   const float rule_y = sub_y + 7 * u + 5 * u;
   pixfont::Glow(ren, x0, rule_y, ox + pw - pad, rule_y, u * 0.25f, g_accent, 0.55f, 5.f);
 
@@ -381,9 +396,26 @@ void Draw(SDL_Renderer* ren, int w, int h) {
       ? "Press the button to bind (Back cancels). A bound button pressed again is removed."
       : sel_kind == Kind::Bind
       ? "A, then press a button to bind it to this (pressing a bound one again removes it). B / Back closes."
+      : g_docked && !g_open
+      ? "Tap to change (left half: back). Drag to scroll. Pad Back: pause, pad here."
       : "Up / Down choose. Left / Right change, or fold / open a section. A selects. B / Back closes.";
   auto help_lines = Wrap(help, cols);
-  const float help_top = h - pad - float(help_lines.size()) * lh + 2 * u;
+  // Docked: PAUSE / RESUME and QUIT buttons along the bottom.
+  const float btn_h = g_docked ? 20 * u : 0;
+  if (g_docked) {
+    struct B { const char* label; int action; };
+    const B bs[2] = {g_open ? B{"RESUME", kClose} : B{"PAUSE", kOpenMenu}, B{"QUIT GAME", kQuit}};
+    const float gap = 2 * cw, bw = (pw - 2 * pad - gap) / 2, by = h - pad - btn_h;
+    for (int k = 0; k < 2; ++k) {
+      const SDL_FRect r{x0 + k * (bw + gap), by, bw, btn_h};
+      FillRect(ren, r.x, r.y, r.w, r.h, g_accent, 0.18f);
+      pixfont::Glow(ren, r.x, r.y, r.x + r.w, r.y, u * 0.3f, g_accent, 0.7f, 4.f);
+      pixfont::Glow(ren, r.x, r.y + r.h, r.x + r.w, r.y + r.h, u * 0.3f, g_accent, 0.7f, 4.f);
+      pixfont::Text(ren, bs[k].label, r.x + r.w / 2, r.y + (r.h - 7 * u) / 2, u, white, 1.f, 0, 0.8f);
+      g_touch_buttons.push_back({r, bs[k].action});
+    }
+  }
+  const float help_top = h - pad - btn_h - (g_docked ? lh * 0.6f : 0.f) - float(help_lines.size()) * lh + 2 * u;
   for (size_t k = 0; k < help_lines.size(); ++k)
     pixfont::Text(ren, help_lines[k], x0, help_top + float(k) * lh, u, dim, 0.8f, -1, 0.f);
   const float help_rule = help_top - lh * 0.6f;
@@ -423,8 +455,11 @@ void Draw(SDL_Renderer* ren, int w, int h) {
   }
   // Scroll so the selection is in view.
   const int view_lines = std::max(1, int((list_bottom - list_top) / lh));
-  if (sel_line0 < g_scroll) g_scroll = float(sel_line0);
-  if (sel_line0 + sel_lines > g_scroll + view_lines) g_scroll = float(sel_line0 + sel_lines - view_lines);
+  if (!g_docked || g_open) {   // (docked for touch: the finger scrolls, the selection may leave the view)
+    if (sel_line0 < g_scroll) g_scroll = float(sel_line0);
+    if (sel_line0 + sel_lines > g_scroll + view_lines) g_scroll = float(sel_line0 + sel_lines - view_lines);
+  }
+  g_hit_lh = lh, g_hit_w = pw, g_total_lines = total, g_view_lines = view_lines;
   g_scroll = std::clamp(g_scroll, 0.f, float(std::max(0, total - view_lines)));
 
   const float text_dy = 2 * u;   // the 7-unit glyphs centred in an 11-unit line
@@ -442,6 +477,8 @@ void Draw(SDL_Renderer* ren, int w, int h) {
         pixfont::Glow(ren, ox + u * 2.5f, y0 + u, ox + u * 2.5f, y1 - u, u * 0.45f, g_accent, pulse, 5.f);
       }
     }
+    if (y + n * lh > list_top && y < list_bottom)
+      g_hits.push_back({r.item, std::max(y, list_top), std::min(y + n * lh, list_bottom)});
     const bool header = it.kind == Kind::Header, sub = it.kind == Kind::Sub;
     float lx = x0 + r.indent * cw;
     pixfont::Col lc = header ? g_accent : sel ? white : sub ? Mix(g_accent, label_col, 0.45f) : label_col;
@@ -459,6 +496,46 @@ void Draw(SDL_Renderer* ren, int w, int h) {
   // Scroll hints.
   if (g_scroll > 0) pixfont::Text(ren, "^", ox + pw - pad, list_top - lh + text_dy, u, g_accent, 1.f, 1, 1.f);
   if (g_scroll + view_lines < total) pixfont::Text(ren, "v", ox + pw - pad, list_bottom + text_dy - u, u, g_accent, 1.f, 1, 1.f);
+}
+
+int Touch(float x, float y, int phase) {
+  if (!g_docked || g_items.empty()) return kNone;
+  if (phase == 0) {
+    g_touching = true, g_dragging = false;
+    g_touch_y0 = y, g_touch_scroll0 = g_scroll;
+    return kNone;
+  }
+  if (!g_touching) return kNone;
+  if (phase == 1) {   // a drag scrolls (in lines)
+    const float dy = y - g_touch_y0;
+    if (!g_dragging && std::fabs(dy) > g_hit_lh * 0.5f) g_dragging = true;
+    if (g_dragging)
+      g_scroll = std::clamp(g_touch_scroll0 - dy / g_hit_lh, 0.f, float(std::max(0, g_total_lines - g_view_lines)));
+    return kNone;
+  }
+  g_touching = false;
+  if (g_dragging) return kNone;
+  for (const TouchButton& b : g_touch_buttons)
+    if (x >= b.rect.x && x < b.rect.x + b.rect.w && y >= b.rect.y && y < b.rect.y + b.rect.h) {
+      if (b.action == kClose) Close();
+      return b.action;
+    }
+  for (const Hit& hit : g_hits) {
+    if (y < hit.y0 || y >= hit.y1) continue;
+    g_capture = 0;
+    g_sel = hit.item;
+    const Item& it = g_items[size_t(hit.item)];
+    if (Folds(it)) { g_open_sections[size_t(hit.item)] = !g_open_sections[size_t(hit.item)]; return kNone; }
+    if (it.kind == Kind::Bind) { g_capture = it.fn; return kNone; }
+    if (it.kind == Kind::ResetBinds) { controls::ResetDefaults(); return kNone; }
+    if (it.kind == Kind::Button) {
+      if (it.closes && g_open) Close();
+      return it.action;
+    }
+    Change(it, x < g_hit_w / 2 ? -1 : 1);
+    return kNone;
+  }
+  return kNone;
 }
 
 void Toast(const std::string& text, uint64_t now) {

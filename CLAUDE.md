@@ -42,6 +42,46 @@ elease\Llamatron-<ver>-windows.zip (no game
 - NEXT MAJOR STEP (owner 2026-11-01, after bug fixes from the owner's testing): PLAN-NEXT-LEVEL.md - run-ahead
   (lower input lag, all games), then a native remaster renderer with Photon Storm as the pilot.
 
+## Android (2026-12-02, Stephen's fork mightyflub/llamasoft-on-the-atari-android; read android/README.md)
+- Goal: Android handhelds (built-in pads), phones (touch) and dual-screen handhelds (Ayn Thor). One codebase:
+  CMakeLists.txt builds libmain.so for Android (SDL3's Java activity from third_party/SDL/android-project, ours in
+  android/app/src/main/java: LlamasoftActivity, CompanionDisplay), a plain executable on Linux, llamatron.exe on
+  Windows as before. Windows-only parts (steam.cpp, external.cpp, d2k) are left out elsewhere (platform_stubs.cpp).
+  Cross builds run m68kmake with the host's C compiler at configure time.
+- Paths: games::ExeDir() on Android = the app's external files dir (Android/data/<app>/files): game\ and
+  userdata\ there. Assets (res/docs, and -PgameDir=<folder> disk images) copied to files/game on first start.
+- Second screen (owner 2026-12-02: "Settings panel always open"): menu::Dock / SetExternal / Draw / Touch; the
+  panel is drawn into a texture, read back (companion::Frame before every present: main.cpp Present) and copied
+  into the Presentation's Surface (android_display.cpp). The game keeps running; PAUSE = the panel's Open (pad).
+  Touch layout there (owner 2026-12-02: "more suitable for touchscreen but also allow controller use"): settings_menu.cpp
+  DrawTouch - ~30 letters across, rows 3 letters high, switches / < > / full-width sliders (drag), DEFAULT button;
+  pad focus = Back (game paused, frame + CONTROLLER, top screen hint "SETTINGS ON THE LOWER SCREEN"), Back / B back.
+  Tests: --companion=1240x1080 --companion-shot=N:<bmp> --companion-tap=N:x,y (works with SDL_VIDEO_DRIVER=offscreen).
+- Touch (touch.cpp): an SDL virtual gamepad fed by fingers; attached when touched with no real pad, detached when
+  one connects. Android back = F1 in a game, Esc on the launcher.
+- Defender 2000 in-process (owner 2026-12-02: "ok with the app becoming gpl-3"): CMake builds src/d2k + vj_core as a
+  static lib (d2k) on Android / -DLLAMATRON_D2K=ON; namespaces renamed by defines (crt=d2kcrt menu=d2kui
+  settings=d2ksettings), vj_core's Musashi m68k_* renamed by a forced include (src/d2k/vj_rename.h). main.cpp
+  RunExternal calls d2k_run (src/d2k/inprocess.h) with our window / renderer, --art=<cart dir>/d2k_art; it presents
+  through our Present, and its menu is docked on the second screen (companion::SetContent / PopTouch, d2k menu
+  SetDocked / Touch). The APK is GPL-3. Test: --start=defender2000 --start-twice --external-args=a;b.
+- CRT on Android (owner 2026-12-02: "all the crt filters"): Tools/build_spirv.py (glslang, apt glslang-tools;
+  --auto-sampled-textures = SDL GPU's combined samplers, set 2 / uniforms set 3) -> <name>.spv.h beside each .dxil.h,
+  both crt.cpp take SPIR-V when the device has no DXIL (renderer asked for SPIR-V off Windows: Vulkan). Checked on
+  lavapipe (SDL_VIDEO_DRIVER=offscreen + mesa-vulkan-drivers): CRT+, CRT++, D2K CRT++ with its art; CI does too.
+  Build 19 crashed on the Thor when a game started (cause unknown, no logs). Since: crash.cpp on POSIX = a signal
+  handler writing userdata/crash.txt (signal, CrashStage/CrashScope stage, renderer, stack as libmain.so offsets;
+  CI uploads libmain-symbols); the next start shows it in a message box, keeps last-crash.txt, and if it was on
+  the GPU renderer sets gpu_renderer 0 (GENERAL > GPU RENDERER; off = SDL's default renderer, no CRT).
+  crt::WarmUp draws CRT++ and CRT+ off screen in Init, so pipeline failures happen at start.
+  Build 19/20's crash found (2026-12-02, the Thor's crash box symbolized by CI's symbolize job: android/crash-report.txt
+  = the APK's run id + the box's offsets): not the GPU - main.cpp FilesWithSaves read a folder in userdata (another
+  game's save folder, e.g. defender2000) as a file: fopen opens folders on Linux / Android, file_size -1, resize threw
+  length_error. Files only now (and disk::ReadFile). crash.cpp names an uncaught exception (std::set_terminate); such
+  a crash no longer turns the GPU renderer off; gpu_renderer_rechecked turned it back on once.
+- Not done: per-game touch layouts,
+  in-app disk import. CI: .github/workflows/android.yml (APK artifact + a Linux build with the companion smoke).
+
 ## Defender 2000 (Atari Jaguar; moved in from C:\Tempest2k 2026-11-22, branch d2k) - read D2K.md first
 - Owner: "this project would then be the home for D2K". Not an ST game: build\d2k.exe (src/d2k, the vendored Virtual
   Jaguar core in third_party/virtualjaguar: GPL-3, so d2k.exe is GPL-3; llamatron.exe stays MIT-0), started by the

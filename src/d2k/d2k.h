@@ -12,6 +12,8 @@
 namespace d2k {
 
 bool IsDefender(const std::string& rom_path);   // by the cartridge's contents
+// The high-res art pack's folder (default: d2k_art next to the program). Before the first Draw.
+void SetArtDir(const std::string& dir);
 bool Install();                                   // hooks the OP; call after host::Load
 bool Active();
 

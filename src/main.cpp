@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "companion.h"
 #include "cpu.h"
 #include "crash.h"
 #include "disk.h"
@@ -39,7 +40,11 @@
 #include "rumble.h"
 #include "savestate.h"
 #include "steam.h"
+#include "touch.h"
 #include "external.h"
+#ifdef LLAMATRON_D2K_INPROCESS
+#include "d2k/inprocess.h"
+#endif
 #include "log.h"
 #include "machine.h"
 
@@ -55,6 +60,9 @@ struct Options {
   bool fullscreen = true;  // --window / --fullscreen
   int window_w = 0, window_h = 0;
   bool steam_add = false;
+  std::string start;          // --start=<game id> (tests)
+  bool start_twice = false;   // --start-twice: it runs twice (Defender 2000 in-process: a second start)
+  std::string external_args;  // --external-args=a;b (tests: Defender 2000's own options)
   std::string preview_test;  // --preview-test=<game id>: its preview's frames to logs\preview, then quit  // --steam-add: ADD TO STEAM once, then quit (tests: with LLAMATRON_STEAM_ROOT)  // --window-size=WxH (screenshots for art; default 1280 x 800)
   bool match_refresh = true;  // --refresh=desktop: keep the desktop's refresh rate in fullscreen
   game::Options game;       // --flashes: keep the original screen flashes
@@ -212,6 +220,9 @@ Options ParseArgs(int argc, char** argv) {
     else if (Arg(a, "aspect", &v)) o.pal_aspect = v != "square";
     else if (a == "--steam-add") o.steam_add = true;
     else if (Arg(a, "preview-test", &v)) o.preview_test = v;
+    else if (a == "--start-twice") o.start_twice = true;
+    else if (Arg(a, "start", &v)) o.start = v;               // tests: the launcher's game with this id, then quit
+    else if (Arg(a, "external-args", &v)) o.external_args = v;  // tests: more for d2k, split at ';'
     else if (Arg(a, "window-size", &v)) std::sscanf(v.c_str(), "%dx%d", &o.window_w, &o.window_h);
     else if (a == "--flashes") o.game.flashes = true;
     else if (a == "--entry-lane") o.entry_lane = true;
@@ -220,12 +231,40 @@ Options ParseArgs(int argc, char** argv) {
     else if (Arg(a, "cpu", &v)) o.cpu_speed = std::max(1, std::atoi(v.c_str()));
     else if (Arg(a, "refresh", &v)) o.match_refresh = v != "desktop";
     else if (a == "--headless") o.headless = true;
+    else if (Arg(a, "companion", &v)) {  // tests: a pretend second screen (companion.h)
+      int w = 0, h = 0;
+      if (std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2) companion::SetTest(w, h);
+    }
+    else if (Arg(a, "companion-shot", &v)) companion::AddTestShot(std::atoi(v.c_str()), v.substr(v.find(':') + 1));
+    else if (Arg(a, "companion-tap", &v)) {
+      float x = 0, y = 0;
+      std::sscanf(v.c_str() + v.find(':') + 1, "%f,%f", &x, &y);
+      companion::AddTestTap(std::atoi(v.c_str()), x, y);
+    }
     else LOG("unknown option %s", a.c_str());
   }
   return o;
 }
 
 fs::path ExeDir() { return games::ExeDir(); }
+
+// Every presented frame: the touch controls over it (phones), the second screen's picture (dual-screen
+// handhelds), then the present.
+void Present(SDL_Renderer* r) {
+  touch::Draw(r);
+  companion::Frame(r);
+  SDL_RenderPresent(r);
+}
+
+#ifdef LLAMATRON_D2K_INPROCESS
+// Defender 2000 in-process (d2k/inprocess.h): what it needs of the app.
+extern "C" {
+void llama_d2k_present(SDL_Renderer* r) { Present(r); }
+bool llama_d2k_second_screen(int* w, int* h) { return companion::Active() && companion::platform::Size(w, h); }
+void llama_d2k_set_second_content(void (*draw)(SDL_Renderer*, int, int)) { companion::SetContent(draw); }
+bool llama_d2k_pop_touch(float* x, float* y, int* phase) { return companion::PopTouch(x, y, phase); }
+}
+#endif
 
 void SaveRenderShot(SDL_Renderer* r, const std::string& path) {
   // The whole window (with the logical presentation on, only the picture's rectangle would be read).
@@ -421,9 +460,13 @@ std::map<std::string, disk::Bytes> FilesWithSaves(const Context& c) {
     std::transform(name.begin(), name.end(), name.begin(), ::toupper);
     std::string ext = name.size() > 4 ? name.substr(name.size() - 4) : "";
     if (ext == ".LOG" || ext == ".TXT") continue;  // our log and settings, not game files
+    // Files only: the other games' save folders live here too (userdata\andes...). On Linux / Android fopen opens
+    // a folder, file_size fails (-1) and the resize threw: Android build 19's crash at a game's start.
+    if (!e.is_regular_file(ec)) continue;
     disk::Bytes d;
     if (FILE* f = std::fopen(e.path().string().c_str(), "rb")) {
-      d.resize(size_t(fs::file_size(e.path(), ec)));
+      const auto size = fs::file_size(e.path(), ec);
+      d.resize(ec ? 0 : size_t(size));
       d.resize(std::fread(d.data(), 1, d.size(), f));
       std::fclose(f);
       files[name] = std::move(d);
@@ -541,6 +584,7 @@ bool LoadState(Context& c, st::Machine& m, const fs::path& path, const std::stri
 }
 
 GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input::Mode mode) {
+  CrashScope crash_scope("a game");
   Options& opt = *c.opt;
   std::string error;
   disk::Program program;
@@ -652,9 +696,10 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
     menu_ticks = -1;  // the panel's frames, counted from 0 (tests)
     menu_last = SDL_GetTicksNS();
   };
-  auto menu_event = [&](const SDL_Event& e) {
-    menu::Result r = menu::HandleEvent(e);
-    if (r == menu::Result::kClose) {
+  auto menu_result = [&](menu::Result r) {
+    if (r == menu::Result::kOpen) {  // the docked panel's PAUSE
+      if (menu_allowed && !menu::IsOpen()) open_menu();
+    } else if (r == menu::Result::kClose) {
       remap::SyncEvents(input::FirstPad());  // (what's held now makes no presses)
       trip::Resync();
       menu::Close();
@@ -665,6 +710,7 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       running = false, end = direct ? GameEnd::kQuitApp : GameEnd::kToLauncher;
     }
   };
+  auto menu_event = [&](const SDL_Event& e) { menu_result(menu::HandleEvent(e)); };
   // Savestates (savestate.h): F2 save / F4 load the slot picked on the panel (state_slot), or the panel's SAVE
   // STATES rows; done between frames. Not in the docs readers; Trip-A-Tron: the panel only (its F-keys are its own).
   const std::string state_id = StateId(c, program_name);
@@ -706,7 +752,8 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       return;
     }
     if (menu_allowed && ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) ||
-                         (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F1 && !tripatron))) {
+                         (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+                          ((e.key.scancode == SDL_SCANCODE_F1 && !tripatron) || e.key.scancode == SDL_SCANCODE_AC_BACK)))) {
       open_menu();
       return;
     }
@@ -754,6 +801,11 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       }
       dispatch(e);
     }
+    // A second screen: the panel docked there (this game's sections), its touches.
+    if (companion::Active())
+      menu::Dock(menu_allowed && c.game ? c.game->id : "", menu_allowed && c.game ? c.game->name : "");
+    if (menu::Result r = companion::Pump(); r != menu::Result::kNone && (menu_allowed || r != menu::Result::kOpen))
+      menu_result(r);
     if (!menu::IsOpen())
       for (const SDL_Event& re : remap::Events(input::FirstPad())) dispatch(re);  // the remapped buttons' presses
     if (menu::IsOpen()) {  // the panel's own frame: the pad held, scripted presses (tests)
@@ -1181,7 +1233,8 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       } else {
         crt::DrawPicture(renderer, shown, view);
       }
-      const char* hint = menu::IsOpen()       ? nullptr
+      // (the panel on the second screen: the game waits, this says where the pad went)
+      const char* hint = menu::IsOpen()       ? (companion::Active() ? "PAUSED: SETTINGS ON THE LOWER SCREEN\nBACK: PLAY" : nullptr)
                          : remaster::Message() ? remaster::Message()
                                                : input::Hint(&machine);
       std::string renamed;  // the hint's button names for the player's own buttons (remap)
@@ -1214,7 +1267,7 @@ GameEnd RunGame(Context& c, const std::string& program_name, bool direct, input:
       auto rshot = opt.rshots.find(frame);
       if (rshot != opt.rshots.end() && !menu::IsOpen()) SaveRenderShot(renderer, rshot->second);
       uint64_t t_present = SDL_GetTicksNS();
-      SDL_RenderPresent(renderer);
+      Present(renderer);
       uint64_t now = SDL_GetTicksNS();
       if (last_present) worst_gap = std::max(worst_gap, now - last_present);
       {
@@ -1281,7 +1334,7 @@ bool Install(Context& c, const games::Game& g, const std::map<std::string, disk:
       std::string msg = "INSTALLING " + g.name;
       SDL_RenderDebugText(c.renderer, 160 - 4 * float(msg.size()), 96,
                           (msg + std::string(size_t((frame / 25) % 4), '.')).c_str());
-      SDL_RenderPresent(c.renderer);
+      Present(c.renderer);
     }
   }
   return false;
@@ -1290,6 +1343,7 @@ bool Install(Context& c, const games::Game& g, const std::map<std::string, disk:
 // A game that isn't an ST game (Defender 2000: d2k.exe next to ours): its own program, given the cartridge, its save
 // folder (userdata\<id>), our master volume and loudness levelling and fullscreen; we wait underneath (external.cpp).
 GameEnd RunExternal(Context& c, const games::Game& g) {
+  CrashScope crash_scope("defender 2000");
   const fs::path exe = games::ExeDir() / g.external;
   const double v = std::clamp(settings::Get("volume", 1.0), 0.0, 1.0);
   const bool fullscreen = c.window && (SDL_GetWindowFlags(c.window) & SDL_WINDOW_FULLSCREEN);
@@ -1298,7 +1352,33 @@ GameEnd RunExternal(Context& c, const games::Game& g) {
                                    "--master=" + std::to_string(v * v),
                                    "--even=" + std::to_string(settings::Get("volume_normalise", 1) != 0 ? 1 : 0),
                                    "--fullscreen=" + std::to_string(fullscreen ? 1 : 0)};
+  for (size_t at = 0; at < c.opt->external_args.size();) {  // tests: --external-args=a;b
+    size_t end = c.opt->external_args.find(';', at);
+    if (end == std::string::npos) end = c.opt->external_args.size();
+    if (end > at) args.push_back(c.opt->external_args.substr(at, end - at));
+    at = end + 1;
+  }
   if (c.audio) SDL_ClearAudioStream(c.audio);
+#ifdef LLAMATRON_D2K_INPROCESS
+  // Built in (Android): run on our own window and renderer; the art pack beside the cartridge (d2k_art).
+  (void)exe;
+  args.push_back("--art=" + (fs::absolute(g.source).parent_path() / "d2k_art").string());
+  std::vector<std::string> all = {"d2k"};
+  all.insert(all.end(), args.begin(), args.end());
+  std::vector<char*> argv;
+  for (std::string& a : all) argv.push_back(a.data());
+  int lw = 0, lh = 0;
+  SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+  SDL_GetRenderLogicalPresentation(c.renderer, &lw, &lh, &mode);
+  SDL_SetRenderLogicalPresentation(c.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+  LOG("defender 2000: in-process, %s", g.source.string().c_str());
+  const int code = d2k_run(int(argv.size()), argv.data(), c.window, c.renderer);
+  SDL_SetRenderLogicalPresentation(c.renderer, lw, lh, mode);
+  SDL_SetRenderDrawBlendMode(c.renderer, SDL_BLENDMODE_BLEND);
+  LOG("defender 2000: back (%d)", code);
+  if (c.audio) SDL_ClearAudioStream(c.audio);
+  return code == 0 ? GameEnd::kToLauncher : GameEnd::kError;
+#else
   std::string error;
   int code = 0;
   if (!external::Run(c.window, exe, args, &error, &code)) {
@@ -1307,6 +1387,7 @@ GameEnd RunExternal(Context& c, const games::Game& g) {
     return GameEnd::kError;
   }
   return GameEnd::kToLauncher;
+#endif
 }
 
 // A game from the launcher's list: its disk (or folder), its save folder, installed there first if it needs it.
@@ -1373,6 +1454,8 @@ launcher::Action RunLauncher(Context& c, launcher::Launcher& l) {
         continue;
       }
       input::HandleEvent(e, nullptr);  // pads connecting
+      if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK)  // Android's back: as Esc
+        e.key.scancode = SDL_SCANCODE_ESCAPE, e.key.key = SDLK_ESCAPE;
       launcher::Action a = l.HandleEvent(e);
       if (a == launcher::Action::kQuit || a == launcher::Action::kDocs || a == launcher::Action::kSettings) return a;
     }
@@ -1394,12 +1477,14 @@ launcher::Action RunLauncher(Context& c, launcher::Launcher& l) {
     uint64_t now = SDL_GetTicksNS();
     double dt = std::min(0.1, double(now - last) / 1e9);
     last = now;
+    if (companion::Active()) menu::Dock("", "");  // a second screen: every setting there
+    companion::Pump();  // (no PAUSE / QUIT on the launcher's panel)
     launcher::Action a = l.Update(input::FirstPad(), dt);
     if (a == launcher::Action::kPlay || a == launcher::Action::kDocs) return a;
     l.Render();
     auto shot = opt.lshots.find(frame);
     if (shot != opt.lshots.end()) SaveRenderShot(c.renderer, shot->second);
-    SDL_RenderPresent(c.renderer);
+    Present(c.renderer);
     if (opt.lframes && frame >= opt.lframes) return launcher::Action::kQuit;
   }
 }
@@ -1441,6 +1526,7 @@ bool RunSettings(Context& c) {
       }
       if (menu::HandleEvent(be) != menu::Result::kNone) menu::Close();
     }
+    if (companion::Pump() != menu::Result::kNone) menu::Close();  // (BACK on the second screen)
     uint64_t now = SDL_GetTicksNS();
     menu::Update(input::FirstPad(), std::min(0.1, double(now - last) / 1e9));
     last = now;
@@ -1450,7 +1536,7 @@ bool RunSettings(Context& c) {
     menu::Render(c.renderer);
     auto shot = opt.menushots.find(frame);
     if (shot != opt.menushots.end()) SaveRenderShot(c.renderer, shot->second);
-    SDL_RenderPresent(c.renderer);
+    Present(c.renderer);
   }
   SDL_SetRenderLogicalPresentation(c.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
   return quit;
@@ -1561,9 +1647,34 @@ int main(int argc, char** argv) {
   fs::create_directories(c.save_dir, ec);
   logging::Open(opt.log.empty() ? (c.save_dir / "llamatron.log").string().c_str() : opt.log.c_str());
   InstallCrashHandler();
+  // The last run's crash (Android: a signal; crash.cpp), shown once the window is up. A crash with the GPU renderer
+  // turns it off (gpu_renderer 0: the plain picture, no CRT) so the next start works; the panel turns it back on.
+  const fs::path crash_path = c.save_dir / "crash.txt";
+  std::string last_crash;
+  if (FILE* f = std::fopen(crash_path.string().c_str(), "rb")) {
+    char buf[4096];
+    last_crash.assign(buf, std::fread(buf, 1, sizeof buf - 1, f));
+    std::fclose(f);
+    fs::copy_file(crash_path, c.save_dir / "last-crash.txt", fs::copy_options::overwrite_existing, ec);
+    fs::remove(crash_path, ec);
+    LOG("the last run stopped:\n%s", last_crash.c_str());
+  }
+  SetCrashFile(crash_path.string());
 
   // Settings (userdata\settings.txt, key=value; reread while running when it changes).
   settings::Load((c.save_dir / "settings.txt").string());
+  bool gpu_turned_off = false;
+  // Build 20 turned the GPU renderer off after build 19's crash, which was ours (a folder read as a file), not the
+  // GPU's: on once more. An uncaught exception is ours too, so it leaves the renderer alone.
+  if (settings::Get("gpu_renderer_rechecked", 0) == 0) {
+    settings::Set("gpu_renderer", 1);
+    settings::Set("gpu_renderer_rechecked", 1);
+  }
+  if (last_crash.find("renderer gpu") != std::string::npos &&
+      last_crash.find("uncaught exception") == std::string::npos && settings::Get("gpu_renderer", 1) != 0) {
+    settings::Set("gpu_renderer", 0);
+    gpu_turned_off = true;
+  }
   // Fullscreen is borderless at the desktop's mode (owner 2026-11-01: no blink when switching away); setting
   // fullscreen_exclusive=1 switches the display to a refresh rate that is a multiple of the game's instead.
   if (settings::Get("fullscreen_exclusive", 0) == 0) opt.match_refresh = false;
@@ -1578,6 +1689,11 @@ int main(int argc, char** argv) {
   settings::Save();  // so every setting is in the file, with its default
   if (opt.aim >= 0) game::SetAnalogAim(opt.aim == 1);
 
+#ifdef SDL_PLATFORM_ANDROID
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");         // touches are the on-screen pad, not the ST mouse
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   // back = the panel / Esc, not leaving the app
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");  // the window/taskbar icon: our resource 1
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
@@ -1586,6 +1702,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   input::Init();
+#ifdef SDL_PLATFORM_ANDROID
+  touch::Init(!opt.headless);  // phones: an on-screen pad while no pad is connected
+#else
+  touch::Init(false);
+#endif
   LogDisplayModes();
 
   // Picture height in a 320-wide space: PAL pixel aspect (14.75 / 8) / 2 = 0.92 -> 200 / 0.92 = 217.
@@ -1595,7 +1716,20 @@ int main(int argc, char** argv) {
                                 opt.window_h > 0 ? opt.window_h : st::kScreenH * 4,
                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     c.renderer = crt::CreateRenderer(c.window);
-    if (c.renderer) crt::Init(c.renderer);
+    if (c.renderer) {
+      static char note[96];
+      std::snprintf(note, sizeof note, "renderer %s", SDL_GetRendererName(c.renderer));
+      CrashNote(note);
+      CrashScope scope("crt init");
+      crt::Init(c.renderer);
+    }
+    if (!last_crash.empty()) {
+      std::string text = "Llamasoft on the Atari stopped last time.\n\n" + last_crash.substr(0, 1500);
+      if (gpu_turned_off)
+        text += "\nThe GPU renderer (which the CRT looks need) is now off: Settings > GENERAL > GPU RENDERER turns "
+                "it back on.";
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "The last run crashed", text.c_str(), c.window);
+    }
     SDL_SetRenderVSync(c.renderer, 1);
     if (opt.match_refresh) ChooseFullscreenMode(c.window, 50.0);
     if (opt.fullscreen) SDL_SetWindowFullscreen(c.window, true);
@@ -1628,6 +1762,7 @@ int main(int argc, char** argv) {
     RunProgram(c);
   } else {
     launcher::Launcher l(c.renderer, &c.games);
+    CrashStage("the launcher");
     preview::Init(c.renderer, c.save_dir);
     preview::SetGames(c.games);
     l.Enter(0);
@@ -1642,7 +1777,13 @@ int main(int argc, char** argv) {
       return v;
     };
     l.SetDocsAvailable(docs_available());
-    for (;;) {
+    for (const games::Game& g : c.games)  // --start=<id> (tests): that game once, as from the launcher
+      if (!opt.start.empty() && g.id == opt.start) {
+        preview::Pause();
+        LOG("start: %s ended %d", g.id.c_str(), int(RunEntry(c, g, false)));
+        if (opt.start_twice) LOG("start: again, ended %d", int(RunEntry(c, g, false)));
+      }
+    for (; opt.start.empty();) {
       launcher::Action a = RunLauncher(c, l);
       if (a == launcher::Action::kQuit) break;
       if (a == launcher::Action::kSettings) {
@@ -1678,6 +1819,8 @@ int main(int argc, char** argv) {
   if (!opt.wav.empty()) SaveWav(opt.wav, c.wav, kRate);
   if (!c.wav_stereo.empty()) SaveWav(opt.wav + ".stereo.wav", c.wav_stereo, kRate, 2);
   input::Shutdown();
+  touch::Shutdown();
+  companion::Shutdown();
   if (c.audio) SDL_DestroyAudioStream(c.audio);
   preview::Shutdown();
   remaster::Shutdown();
