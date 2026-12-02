@@ -1,0 +1,13 @@
+# The last crash report from a device, for CI's "symbolize" job: the run that built the APK, then the
+# libmain.so offsets from the crash box (one a line, # = comment). The job prints function, file and line for each.
+run 46893500208
+# build 20 on the Ayn Thor, 2026-12-02: signal 6 (Aborted), while: a game, renderer gpu
+0x406864
+0x75d0c0
+0x75c9b8
+0x75c878
+0x777758
+0x7776cc
+0x2f7f70
+0x3002f4
+0x3004d0

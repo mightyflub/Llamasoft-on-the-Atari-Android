@@ -70,11 +70,16 @@ void CrashNote(const char*) {}
 
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <typeinfo>
+
+#include <cxxabi.h>
 
 namespace {
 
 char g_path[1024] = "";
 char g_note[128] = "";
+char g_why[400] = "";   // an uncaught C++ exception's type and what(), set before std::terminate aborts
 int g_fd = -1;
 
 void Put(const char* text) {
@@ -115,6 +120,7 @@ void Handler(int sig, siginfo_t* si, void* uc) {
   snprintf(line, sizeof line, "signal %d (%s) at address %p\nwhile: %s\n%s\n", sig, strsignal(sig),
            si ? si->si_addr : nullptr, g_crash_stage, g_note);
   Put(line);
+  if (g_why[0]) Put(g_why);
 #if defined(__aarch64__)
   PutAddr("pc ", static_cast<ucontext_t*>(uc)->uc_mcontext.pc);
 #elif defined(__x86_64__) && defined(REG_RIP)
@@ -129,9 +135,24 @@ void Handler(int sig, siginfo_t* si, void* uc) {
   raise(sig);
 }
 
+// An exception nobody caught: name it (type, what()) before the abort the signal handler reports.
+[[noreturn]] void Terminate() {
+  const char* type = "unknown";
+  if (std::type_info* t = abi::__cxa_current_exception_type()) type = t->name();
+  snprintf(g_why, sizeof g_why, "uncaught exception %s\n", type);
+  try {
+    if (auto e = std::current_exception()) std::rethrow_exception(e);
+  } catch (const std::exception& e) {
+    snprintf(g_why, sizeof g_why, "uncaught exception %s: %s\n", type, e.what());
+  } catch (...) {
+  }
+  abort();
+}
+
 }  // namespace
 
 void InstallCrashHandler() {
+  std::set_terminate(Terminate);
   static char stack[64 * 1024];
   stack_t ss{};
   ss.ss_sp = stack;

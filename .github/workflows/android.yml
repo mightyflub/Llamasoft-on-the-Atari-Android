@@ -122,6 +122,33 @@ jobs:
         if: failure()
         run: echo "::error title=steps::checkout ${{ steps.checkout.outcome }}, java ${{ steps.java.outcome }}, parts ${{ steps.parts.outcome }}, signing ${{ steps.signing.outcome }}, disks ${{ steps.disks.outcome }}, build ${{ steps.build.outcome }}"
 
+  symbolize:
+    # android/crash-report.txt: a crash box's libmain.so offsets -> functions and lines, from that run's symbols
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - id: run
+        run: echo "id=$(awk '$1 == "run" {print $2}' android/crash-report.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.run.outputs.id != ''
+        with:
+          name: libmain-symbols
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          path: symbols
+      - name: Symbolize
+        if: steps.run.outputs.id != ''
+        run: |
+          so=$(find symbols -name libmain.so | head -1)
+          sym=$(command -v llvm-symbolizer || ls /usr/bin/llvm-symbolizer-* | sort -V | tail -1)
+          grep -E '^0x' android/crash-report.txt | while read -r off; do
+            "$sym" --obj="$so" --inlining --demangle --functions=linkage -p "$off" | tr '\n' ' ' \
+              | sed 's/^/::notice title=crash '"$off"'::/'; echo
+          done
+
   linux:
     runs-on: ubuntu-latest
     steps:
